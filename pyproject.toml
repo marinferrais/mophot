@@ -12,10 +12,13 @@ license = { text = "MIT" }
 dependencies = [
     "numpy>=1.26",
     "astropy>=6.0",
+    "astroquery>=0.4.7",
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+# nicer asteroid name resolution in the track step (optional)
+rocks = ["space-rocks>=1.9"]
 
 [project.scripts]
 mophot = "mophot.cli:main"
