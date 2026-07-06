@@ -1,0 +1,141 @@
+# mophot observatory / instrument registry
+# ==========================================
+# Central configuration for every telescope/instrument the pipeline supports.
+# This bundled file ships defaults; DO NOT edit it to add your own telescope
+# (a package upgrade may overwrite it). Instead, put your additions in a
+# personal override file that mophot merges ON TOP of this one — first found
+# of:
+#     1. --obs-config PATH  (CLI)
+#     2. the $MOPHOT_OBSERVATORIES environment variable
+#     3. ~/.config/mophot/observatories.toml
+# Your file only needs the keys you change; everything else falls back here.
+#
+# To add a telescope, copy an [observatory.<CODE>] block into your override file
+# (<CODE> is the IAU/MPC observatory code) and set its constants + aliases.
+
+
+# ---------------------------------------------------------------------------
+# Global run-config default overrides, mirroring the night.toml sections
+# (DESIGN.md §8). Any key of any section may be set here to change its default
+# for every run; a per-observatory [observatory.<CODE>.defaults.<section>]
+# block wins over these globals when that observatory is detected. An explicit
+# value in the night config or on the CLI always wins over both.
+# ---------------------------------------------------------------------------
+[defaults]
+# [defaults.calibrate]
+# method = "broeg"
+# [defaults.lightcurve]
+# bin_size = 0.005
+
+
+# ---------------------------------------------------------------------------
+# FITS header keyword lookup (global defaults).
+# Each entry lists the header keywords to try, in order. A per-observatory
+# [observatory.<CODE>.keywords] block overrides any of these for one instrument.
+# ---------------------------------------------------------------------------
+[keywords]
+gain = ["EGAIN", "GAIN", "CCD-GAIN"]          # e-/ADU
+diameter_mm = ["APTDIA"]                       # aperture diameter, FITS APTDIA is in mm
+elevation = ["SITEELEV", "OBSGEO-H", "HEIGHT", "ALT-OBS"]   # metres
+mpc_code = ["MPCCODE"]                          # authoritative IAU/MPC code, if present
+observatory_name = ["TELESCOP", "OBSERVAT", "TEL_KEYW"]     # mapped via aliases below
+time_jd = ["JD-OBS"]                            # exposure-start Julian Date
+time_mjd = ["MJD-OBS"]                          # exposure-start Modified JD
+time_isot = ["DATE-OBS"]                        # ISO date/time fallback
+exptime = ["EXPTIME", "EXPOSURE"]               # seconds (used to centre the timestamp)
+filter = ["FILTER"]
+object = ["OBJECT"]
+
+
+# ---------------------------------------------------------------------------
+# Global filter -> canonical band map (FITS FILTER value -> 'U'/'B'/'V'/'R'/'I'/
+# 'g'/'r'/'i'/'z'/'y'). The lookup is case-insensitive on the primary pass. A
+# per-observatory [observatory.<CODE>.filters] block overrides these for one
+# instrument (e.g. a narrow-band 'RC' that should still calibrate against R).
+# ---------------------------------------------------------------------------
+[bands]
+U = "U"
+B = "B"
+V = "V"
+R = "R"
+RC = "R"
+I = "I"
+IC = "I"
+SR = "R"
+SG = "g"
+SI = "i"
+SZ = "z"
+G = "g"
+"R'" = "r"
+"G'" = "g"
+"I'" = "i"
+"Z'" = "z"
+Y = "y"
+LUMINANCE = "V"
+CLEAR = "V"
+L = "V"
+CV = "V"
+W = "V"
+Red = "R"
+
+
+# ---------------------------------------------------------------------------
+# Fallback detector/site constants for an unknown observatory code (used when a
+# frame's code matches no [observatory.<CODE>] block). A per-observatory block
+# inherits any of these it does not set (so diameter_cm may be omitted -> unknown).
+# ---------------------------------------------------------------------------
+[generic]
+gain = 1.0
+read_noise = 10.0
+elevation_m = 0.0
+# diameter_cm omitted -> unknown (scintillation term is skipped)
+
+
+# ---------------------------------------------------------------------------
+# Per-observatory blocks, keyed by IAU/MPC observatory code.
+#   name         human-readable label
+#   aliases      TELESCOP/OBSERVAT header values that map to this code
+#   gain         e-/ADU        read_noise   e-
+#   diameter_cm  primary mirror diameter    elevation_m  site altitude (m)
+# Optional sub-tables: [.filters] (FILTER overrides), [.keywords] (header-key
+# overrides), [.defaults.<section>] (run-config overrides for this instrument).
+# ---------------------------------------------------------------------------
+
+[observatory.Z53]
+name = "TRAPPIST-North"
+aliases = ["TRAPPIST-North", "TN", "ACP->NTM", "Oukaimeden"]
+gain = 1.1
+read_noise = 12.0
+diameter_cm = 60.0
+elevation_m = 2751.0
+
+[observatory.I40]
+name = "TRAPPIST-South"
+aliases = ["TRAPPIST-South", "TRAPPIST", "TRAP", "TS", "La Silla"]
+gain = 1.1
+read_noise = 12.0
+diameter_cm = 60.0
+elevation_m = 2400.0
+
+[observatory.W39]
+name = "Robinson"
+aliases = []
+gain = 0.768
+read_noise = 10.0
+diameter_cm = 50.0
+elevation_m = 50.0
+
+[observatory.Z25]
+name = "SPECULOOS-Artemis"
+aliases = ["Artemis", "SPECULOOS-Artemis", "ACP->Artemis", "SNO1"]
+# constants unknown -> inherit [generic]
+
+[observatory.W75]
+name = "SPECULOOS-South"
+aliases = ["Callisto", "Europa", "Io", "Ganymede", "SPECULOOS"]
+# constants unknown -> inherit [generic]
+
+[observatory.309]
+name = "Paranal"
+aliases = ["Paranal"]
+# constants unknown -> inherit [generic]
