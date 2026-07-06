@@ -1,0 +1,157 @@
+"""End-to-end wiring on the toy dataset: run, resume, staleness, status.
+
+Phase 1 asserts the *pipeline machinery* (products, manifest, staleness,
+CLI); Phase 3 turns this into the injected-target regression harness of
+DESIGN.md §14.
+"""
+
+from __future__ import annotations
+
+import json
+
+from mophot.cli import main
+
+ALL_STEPS = ("ingest", "track", "photometry", "calibrate", "lightcurve", "report")
+
+PRODUCTS = (
+    "frames.ecsv",
+    "track.ecsv",
+    "phot/target.ecsv",
+    "phot/sources.npz",
+    "calib/zeropoints.ecsv",
+    "calib/comps.ecsv",
+    "calib/catalog.ecsv",
+    "lightcurve.ecsv",
+    "report/summary.txt",
+)
+
+
+def read_manifest(work_dir):
+    return json.loads((work_dir / "manifest.json").read_text(encoding="utf-8"))
+
+
+def test_run_end_to_end(toy_night, work_dir):
+    assert main(["run", str(toy_night)]) == 0
+
+    manifest = read_manifest(work_dir)
+    assert manifest["target"] == "1997 NC1"
+    assert set(manifest["steps"]) == set(ALL_STEPS)
+    for name in ALL_STEPS:
+        record = manifest["steps"][name]
+        assert record["status"] == "done"
+        assert record["config_hash"]
+        assert record["metrics"]
+
+    for rel in PRODUCTS:
+        assert (work_dir / rel).exists(), rel
+    assert (work_dir / "mophot.log").exists()
+    assert (work_dir / "night.toml.resolved").exists()
+
+    assert manifest["steps"]["ingest"]["metrics"]["n_frames"] == 3
+    assert manifest["steps"]["photometry"]["metrics"]["n_apertures"] == 30
+    summary = (work_dir / "report/summary.txt").read_text(encoding="utf-8")
+    assert "lightcurve" in summary
+
+
+def test_rerun_skips_fresh_steps(toy_night, work_dir):
+    assert main(["run", str(toy_night)]) == 0
+    before = read_manifest(work_dir)["steps"]
+
+    assert main(["run", str(toy_night)]) == 0
+    after = read_manifest(work_dir)["steps"]
+    # fresh steps are not re-executed: their records are byte-identical
+    assert after == before
+
+
+def test_config_change_reruns_downstream_only(toy_night, work_dir):
+    assert main(["run", str(toy_night)]) == 0
+    before = read_manifest(work_dir)["steps"]
+
+    assert main(["run", str(toy_night), "--set", "calibrate.method=broeg"]) == 0
+    after = read_manifest(work_dir)["steps"]
+
+    for untouched in ("ingest", "track", "photometry"):
+        assert after[untouched] == before[untouched]
+    for rerun in ("calibrate", "lightcurve", "report"):
+        assert after[rerun]["finished"] != before[rerun]["finished"]
+    assert after["calibrate"]["metrics"]["method"] == "broeg"
+
+
+def test_from_step_forces_and_cascades(toy_night, work_dir):
+    assert main(["run", str(toy_night)]) == 0
+    before = read_manifest(work_dir)["steps"]
+
+    assert main(["run", str(toy_night), "--from", "lightcurve"]) == 0
+    after = read_manifest(work_dir)["steps"]
+
+    for untouched in ("ingest", "track", "photometry", "calibrate"):
+        assert after[untouched] == before[untouched]
+    for rerun in ("lightcurve", "report"):
+        assert after[rerun]["finished"] != before[rerun]["finished"]
+
+
+def test_force_reruns_everything(toy_night, work_dir):
+    assert main(["run", str(toy_night)]) == 0
+    before = read_manifest(work_dir)["steps"]
+
+    assert main(["run", str(toy_night), "--force"]) == 0
+    after = read_manifest(work_dir)["steps"]
+    for name in ALL_STEPS:
+        assert after[name]["finished"] != before[name]["finished"]
+
+
+def test_single_step_subcommand(toy_night, work_dir):
+    assert main(["ingest", str(toy_night)]) == 0
+    manifest = read_manifest(work_dir)
+    assert manifest["steps"]["ingest"]["status"] == "done"
+    assert "track" not in manifest["steps"]
+
+
+def test_step_without_upstream_fails_cleanly(toy_night, work_dir, capsys):
+    assert main(["calibrate", str(toy_night)]) == 1
+    err = capsys.readouterr().err
+    assert "needs 'photometry'" in err
+    assert not (work_dir / "calib").exists()
+
+
+def test_failed_step_recorded(toy_night, work_dir):
+    # break the input: no files match -> ingest raises StepError
+    broken = toy_night.parent / "broken.toml"
+    broken.write_text(
+        toy_night.read_text(encoding="utf-8").replace("toy_*", "nope_*"),
+        encoding="utf-8",
+    )
+    assert main(["run", str(broken)]) == 1
+    manifest = read_manifest(toy_night.parent / "work")
+    assert manifest["steps"]["ingest"]["status"] == "failed"
+    assert "no files match" in manifest["steps"]["ingest"]["error"]
+
+
+def test_status_command(toy_night, work_dir, capsys):
+    assert main(["run", str(toy_night)]) == 0
+    capsys.readouterr()
+
+    assert main(["status", str(work_dir)]) == 0
+    out = capsys.readouterr().out
+    for name in ALL_STEPS:
+        assert name in out
+    assert "1997 NC1" in out
+
+    # status also accepts the config file
+    assert main(["status", str(toy_night)]) == 0
+    assert "done" in capsys.readouterr().out
+
+
+def test_status_before_any_run(tmp_path, capsys):
+    assert main(["status", str(tmp_path)]) == 1
+    assert "nothing has run yet" in capsys.readouterr().err
+
+
+def test_init_config_and_video_stub(tmp_path, capsys):
+    target = tmp_path / "night.toml"
+    assert main(["init-config", str(target)]) == 0
+    assert target.exists()
+    assert main(["init-config", str(target)]) == 1  # refuses to overwrite
+
+    assert main(["video", str(target)]) == 2
+    assert "Phase 5" in capsys.readouterr().err

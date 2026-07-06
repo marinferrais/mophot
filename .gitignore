@@ -1,0 +1,15 @@
+# environments / build
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# test caches
+.pytest_cache/
+
+# pipeline runs (work dirs live next to the data, but just in case)
+work/
+mophot_*/
+*.log
