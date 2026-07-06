@@ -1,40 +1,54 @@
-"""Shared fixtures: a toy night (tiny FITS frames + minimal config)."""
+"""Shared fixtures: a synthetic night (scene generator + minimal config)."""
 
 from __future__ import annotations
 
-import numpy as np
+import sys
+from pathlib import Path
+
 import pytest
-from astropy.io import fits
+
+sys.path.insert(0, str(Path(__file__).parent / "synthetic"))
+from scene import make_night, write_positions_file  # noqa: E402
+
+
+def write_night_config(path, data_dir, extra=""):
+    """A night.toml for a scene in ``data_dir`` (file-provider primary target)."""
+    path.write_text(
+        f"""
+[paths]
+files = '{(data_dir / "synt_*.fits").as_posix()}'
+work_dir = "work"
+
+[target]
+id = "1997 NC1"
+positions = '{(data_dir / "positions.ecsv").as_posix()}'
+
+[photometry]
+relative_radii = {{ start = 0.8, stop = 3.5, n = 8 }}
+
+[calibrate]
+method = "broeg"
+{extra}
+""",
+        encoding="utf-8",
+    )
+    return path
 
 
 @pytest.fixture
-def toy_night(tmp_path):
-    """Three tiny FITS frames and a minimal night.toml; returns the config path.
-
-    The Phase 3 synthetic scene generator (DESIGN.md §14) replaces the blank
-    frames; for the skeleton the pipeline only needs files that exist.
-    """
+def toy_scene(tmp_path):
+    """A small synthetic night; returns ``(config_path, truth)``."""
     data = tmp_path / "data"
-    data.mkdir()
-    for i in range(3):
-        hdu = fits.PrimaryHDU(np.zeros((16, 16), dtype=np.float32))
-        hdu.header["OBJECT"] = "1997 NC1"
-        hdu.header["DATE-OBS"] = f"2026-06-25T0{i}:10:00"
-        hdu.header["EXPTIME"] = 30.0
-        hdu.header["FILTER"] = "R"
-        hdu.writeto(data / f"toy_{i:04d}.fits")
+    truth = make_night(data, n_frames=5, n_stars=10, seed=1)
+    write_positions_file(truth, data / "positions.ecsv")
+    config = write_night_config(tmp_path / "night.toml", data)
+    return config, truth
 
-    config = tmp_path / "night.toml"
-    config.write_text(
-        "[paths]\n"
-        f"files = '{(data / 'toy_*.fits').as_posix()}'\n"
-        'work_dir = "work"\n'
-        "\n"
-        "[target]\n"
-        'id = "1997 NC1"\n',
-        encoding="utf-8",
-    )
-    return config
+
+@pytest.fixture
+def toy_night(toy_scene):
+    """Just the config path (most pipeline-machinery tests need only this)."""
+    return toy_scene[0]
 
 
 @pytest.fixture

@@ -110,6 +110,13 @@ class Store:
         manifest["observatory"] = observatory
         self.save_manifest(manifest)
 
+    def set_manifest_key(self, key: str, value) -> None:
+        """Set one top-level manifest key (e.g. the resolved instrument
+        snapshot, the targets map) without touching the step records."""
+        manifest = self.load_manifest()
+        manifest[key] = value
+        self.save_manifest(manifest)
+
 
 # -- staleness ---------------------------------------------------------------
 

@@ -28,13 +28,25 @@ class PathsConfig:
 
 @dataclass
 class TargetConfig:
-    id: str = ""           # default: OBJECT header (resolved in ingest)
-    observatory: str = ""  # default: header via registry aliases
-    positions: str = ""    # optional track file -> provider = "file"
+    """One measured object; a run carries a list of these (first = primary)."""
+
+    id: str = ""           # designation; primary defaults to the OBJECT header
+    positions: str = ""    # optional track file (jd, ra, dec) -> provider "file"
+    ra: float = float("nan")   # deg; ra+dec set -> provider "fixed"
+    dec: float = float("nan")  # (variable stars, ephemeris-free targets)
+
+    @property
+    def provider(self) -> str:
+        if self.positions:
+            return "file"
+        if self.ra == self.ra and self.dec == self.dec:  # both set (non-NaN)
+            return "fixed"
+        return "horizons"
 
 
 @dataclass
 class IngestConfig:
+    observatory: str = ""         # IAU code; default: header via registry aliases
     min_stars: int = 5
     fwhm_sanity_factor: float = 5.0
     max_airmass: float = 0.0      # 0 = no cut (flag only)
@@ -45,6 +57,10 @@ class IngestConfig:
 class TrackConfig:
     centroid: bool = False
     centroid_max_shift_fwhm: float = 0.7
+    skybot: bool = False          # add known FOV movers (SkyBoT) as bonus targets
+    skybot_maglimit: float = 20.0
+    vsx: bool = False             # add known variable stars (AAVSO VSX) as targets
+    vsx_maglimit: float = 17.0
 
 
 @dataclass
@@ -88,10 +104,10 @@ class ReportConfig:
 
 
 # TOML section name -> dataclass, in file order (also the order of the
-# frozen resolved config).
+# frozen resolved config). The targets list ([[targets]] / [target] sugar)
+# is handled separately from these scalar sections.
 SECTIONS: dict[str, type] = {
     "paths": PathsConfig,
-    "target": TargetConfig,
     "ingest": IngestConfig,
     "track": TrackConfig,
     "photometry": PhotometryConfig,
@@ -106,7 +122,7 @@ _GLOB_CHARS = "*?["
 @dataclass
 class Config:
     paths: PathsConfig = field(default_factory=PathsConfig)
-    target: TargetConfig = field(default_factory=TargetConfig)
+    targets: list[TargetConfig] = field(default_factory=lambda: [TargetConfig()])
     ingest: IngestConfig = field(default_factory=IngestConfig)
     track: TrackConfig = field(default_factory=TrackConfig)
     photometry: PhotometryConfig = field(default_factory=PhotometryConfig)
@@ -117,6 +133,11 @@ class Config:
     # Set after construction (plain attributes, excluded from asdict/hash):
     #   base_dir  — folder of the config file, anchor for relative paths
     #   obs_config — registry override file from --obs-config (Phase 2)
+
+    @property
+    def primary(self) -> TargetConfig:
+        """The first target: names the work dir and the manifest header."""
+        return self.targets[0]
 
     @classmethod
     def from_toml(
@@ -129,14 +150,25 @@ class Config:
         with open(path, "rb") as fh:
             raw = tomllib.load(fh)
 
-        unknown = set(raw) - set(SECTIONS)
+        unknown = set(raw) - set(SECTIONS) - {"target", "targets"}
         if unknown:
             raise ValueError(
                 f"{path}: unknown section(s) {sorted(unknown)}; "
-                f"valid sections: {sorted(SECTIONS)}"
+                f"valid sections: {sorted(SECTIONS) + ['target', 'targets']}"
             )
 
-        config = cls(**{
+        # [target] is single-target sugar for a one-entry [[targets]] list
+        if "target" in raw and "targets" in raw:
+            raise ValueError(f"{path}: use either [target] or [[targets]], not both")
+        raw_targets = raw.get("targets", [])
+        if "target" in raw:
+            raw_targets = [raw["target"]]
+        if not isinstance(raw_targets, list):
+            raise ValueError(f"{path}: targets must be an array of tables ([[targets]])")
+        targets = [_build(TargetConfig, t, where=f"[[targets]] #{i}")
+                   for i, t in enumerate(raw_targets)] or [TargetConfig()]
+
+        config = cls(targets=targets, **{
             name: _build(sec_cls, raw.get(name, {}), where=f"[{name}]")
             for name, sec_cls in SECTIONS.items()
         })
@@ -147,25 +179,43 @@ class Config:
 
         if not config.paths.files:
             raise ValueError(f"{path}: [paths] files is required")
+        slugs = [target_slug(t.id) for t in config.targets]
+        if len(set(slugs)) != len(slugs):
+            raise ValueError(f"{path}: duplicate target ids/slugs: {slugs}")
         return config
 
     # -- overrides ---------------------------------------------------------
 
     def apply_override(self, item: str) -> None:
-        """Apply one ``section.key[.subkey]=value`` CLI override in place."""
+        """Apply one ``section.key[.subkey]=value`` CLI override in place.
+
+        ``target.key`` addresses the primary target; ``targets.N.key`` the
+        N-th entry of the targets list.
+        """
         if "=" not in item:
             raise ValueError(f"--set {item!r}: expected section.key=value")
         dotted, raw_value = item.split("=", 1)
         parts = dotted.strip().split(".")
-        if len(parts) < 2 or parts[0] not in SECTIONS:
+        if len(parts) >= 2 and parts[0] == "target":
+            obj: Any = self.targets[0]
+            parts = parts[1:]
+        elif len(parts) >= 3 and parts[0] == "targets" and parts[1].isdigit():
+            index = int(parts[1])
+            if index >= len(self.targets):
+                raise ValueError(f"--set {item!r}: only {len(self.targets)} targets")
+            obj = self.targets[index]
+            parts = parts[2:]
+        elif len(parts) >= 2 and parts[0] in SECTIONS:
+            obj = getattr(self, parts[0])
+            parts = parts[1:]
+        else:
             raise ValueError(
                 f"--set {item!r}: key must be section.key with section in "
-                f"{sorted(SECTIONS)}"
+                f"{sorted(SECTIONS) + ['target', 'targets.N']}"
             )
-        obj: Any = getattr(self, parts[0])
-        for part in parts[1:-1]:
+        for part in parts[:-1]:
             if not _has_field(obj, part):
-                raise ValueError(f"--set {item!r}: [{parts[0]}] has no key {part!r}")
+                raise ValueError(f"--set {item!r}: no key {part!r} in {dotted!r}")
             obj = getattr(obj, part)
         leaf = parts[-1]
         if not _has_field(obj, leaf):
@@ -201,24 +251,34 @@ class Config:
         """Resolved work directory.
 
         Explicit [paths] work_dir (relative to the config file), else
-        ``<data folder>/mophot_<target>`` (the date lands in the name once
-        ingest parses headers, Phase 3).
+        ``<data folder>/mophot_<primary target>`` (the date lands in the
+        name once ingest parses headers).
         """
         if self.paths.work_dir:
             wd = Path(self.paths.work_dir)
             if not wd.is_absolute():
                 wd = Path(getattr(self, "base_dir", Path.cwd())) / wd
             return wd
-        return self.data_dir / f"mophot_{_safe(self.target.id) or 'run'}"
+        return self.data_dir / f"mophot_{target_slug(self.primary.id)}"
+
+
+def target_slug(target_id: str) -> str:
+    """Filesystem-safe token naming a target's per-target products (§4.2)."""
+    return _safe(target_id) or "target"
 
 
 def config_hash(config: Config, sections: tuple[str, ...]) -> str:
     """Short stable hash of the resolved values of the given sections.
 
-    This is what the manifest stores per step; a step re-runs when the hash
-    of the sections it consumes changes (DESIGN.md §9).
+    ``sections`` may include ``"targets"`` (the target list). This is what
+    the manifest stores per step; a step re-runs when the hash of the
+    sections it consumes changes (DESIGN.md §9).
     """
-    payload = {name: asdict(getattr(config, name)) for name in sections}
+    payload = {}
+    for name in sections:
+        value = getattr(config, name)
+        payload[name] = ([asdict(t) for t in value] if isinstance(value, list)
+                         else asdict(value))
     digest = hashlib.sha1(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -228,7 +288,18 @@ def config_hash(config: Config, sections: tuple[str, ...]) -> str:
 def to_toml(config: Config) -> str:
     """Serialize the resolved config back to TOML (for night.toml.resolved)."""
     lines: list[str] = []
+    lines.append("[paths]")
+    for key, value in asdict(config.paths).items():
+        lines.append(f"{key} = {_toml_value(value)}")
+    lines.append("")
+    for t in config.targets:
+        lines.append("[[targets]]")
+        for key, value in asdict(t).items():
+            lines.append(f"{key} = {_toml_value(value)}")
+        lines.append("")
     for name in SECTIONS:
+        if name == "paths":
+            continue
         lines.append(f"[{name}]")
         for key, value in asdict(getattr(config, name)).items():
             lines.append(f"{key} = {_toml_value(value)}")
@@ -330,12 +401,22 @@ TEMPLATE = """\
 files = 'C:/data/TRAPPIST-S/20260625/TRAP*.fits'  # calibrated, plate-solved frames
 # work_dir = "work"        # default: <data folder>/mophot_<target>
 
-[target]
+[target]                   # single target (== one [[targets]] entry)
 id = ""                    # default: OBJECT header
-# observatory = ""         # default: header via registry aliases
-# positions = ""           # optional track file -> provider = "file"
+# positions = ""           # optional track file (jd, ra, dec) -> provider "file"
+# ra = 0.0                 # deg; ra+dec set -> provider "fixed" (variable stars)
+# dec = 0.0
+
+# For several measured objects use [[targets]] blocks instead (first = primary):
+# [[targets]]
+# id = "1997 NC1"
+# [[targets]]
+# id = "V0533 Her"
+# ra = 271.8
+# dec = 28.9
 
 [ingest]
+# observatory = ""         # IAU code; default: header via registry aliases
 # min_stars = 5
 # fwhm_sanity_factor = 5.0
 # max_airmass = 0.0        # 0 = no cut (flag only)
@@ -344,6 +425,10 @@ id = ""                    # default: OBJECT header
 [track]
 # centroid = false
 # centroid_max_shift_fwhm = 0.7
+# skybot = false           # add known FOV movers (SkyBoT) as bonus targets
+# skybot_maglimit = 20.0
+# vsx = false              # add known variable stars (AAVSO VSX) as targets
+# vsx_maglimit = 17.0
 
 [photometry]
 # relative_radii = { start = 0.1, stop = 5.0, n = 30 }

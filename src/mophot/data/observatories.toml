@@ -43,6 +43,7 @@ time_jd = ["JD-OBS"]                            # exposure-start Julian Date
 time_mjd = ["MJD-OBS"]                          # exposure-start Modified JD
 time_isot = ["DATE-OBS"]                        # ISO date/time fallback
 exptime = ["EXPTIME", "EXPOSURE"]               # seconds (used to centre the timestamp)
+airmass = ["AIRMASS", "SECZ"]
 filter = ["FILTER"]
 object = ["OBJECT"]
 

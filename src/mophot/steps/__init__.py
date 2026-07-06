@@ -14,7 +14,9 @@ STEPS: dict[str, Step] = {
     module.NAME: Step(
         name=module.NAME,
         needs=tuple(module.NEEDS),
-        products=tuple(module.PRODUCTS),
+        # per-target steps declare PRODUCTS as a callable(config)
+        products=(module.PRODUCTS if callable(module.PRODUCTS)
+                  else tuple(module.PRODUCTS)),
         sections=tuple(module.SECTIONS),
         run=module.run,
     )

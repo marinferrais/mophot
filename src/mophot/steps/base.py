@@ -30,9 +30,16 @@ class StepError(Exception):
 class Step:
     name: str
     needs: tuple[str, ...]
-    products: tuple[str, ...]
+    # static paths, or a callable(config) -> paths for per-target products
+    products: tuple[str, ...] | Callable
     sections: tuple[str, ...]  # config sections hashed for staleness
     run: Callable[["Context"], dict]
+
+
+def products_of(step: Step, config: Config) -> tuple[str, ...]:
+    """A step's product paths for this run (per-target steps depend on the
+    configured target list, e.g. ``lightcurves/<slug>.ecsv``)."""
+    return tuple(step.products(config)) if callable(step.products) else step.products
 
 
 @dataclass
@@ -59,7 +66,8 @@ def execute(ctx: Context, step: Step, *, force: bool = False) -> str:
 
     for need in step.needs:
         rec = manifest["steps"].get(need, {})
-        missing = [p for p in STEPS[need].products if not ctx.store.path(p).exists()]
+        missing = [p for p in products_of(STEPS[need], ctx.config)
+                   if not ctx.store.path(p).exists()]
         if rec.get("status") != "done" or missing:
             raise StepError(
                 f"step '{step.name}' needs '{need}' "
@@ -73,7 +81,7 @@ def execute(ctx: Context, step: Step, *, force: bool = False) -> str:
         fresh, reason = freshness(
             ctx.store, manifest,
             name=step.name, needs=step.needs,
-            products=step.products, cfg_hash=cfg_hash,
+            products=products_of(step, ctx.config), cfg_hash=cfg_hash,
         )
         if fresh:
             log.info("%s: fresh - skipped", step.name)
@@ -108,8 +116,9 @@ def execute(ctx: Context, step: Step, *, force: bool = False) -> str:
         "duration_s": duration,
         "config_hash": cfg_hash,
         "upstream_hash": up_hash,
-        "inputs": [p for need in step.needs for p in STEPS[need].products],
-        "outputs": list(step.products),
+        "inputs": [p for need in step.needs
+                   for p in products_of(STEPS[need], ctx.config)],
+        "outputs": list(products_of(step, ctx.config)),
         "metrics": metrics,
         "warnings": list(warnings),
     })
@@ -141,7 +150,7 @@ def run_pipeline(
             raise StepError(f"unknown step {name!r}; steps are: {', '.join(order)}")
 
     ctx.store.update_header(
-        target=ctx.config.target.id, observatory=ctx.config.target.observatory
+        target=ctx.config.primary.id, observatory=ctx.config.ingest.observatory
     )
 
     if only:
@@ -168,7 +177,8 @@ def _warn_if_stale(ctx: Context, skipped: list[Step], from_step: str) -> None:
     for step in skipped:
         fresh, reason = freshness(
             ctx.store, manifest,
-            name=step.name, needs=step.needs, products=step.products,
+            name=step.name, needs=step.needs,
+            products=products_of(step, ctx.config),
             cfg_hash=config_hash(ctx.config, step.sections),
         )
         if not fresh:

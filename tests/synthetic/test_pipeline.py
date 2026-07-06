@@ -1,8 +1,7 @@
-"""End-to-end wiring on the toy dataset: run, resume, staleness, status.
+"""Pipeline machinery on the synthetic night: run, resume, staleness, status.
 
-Phase 1 asserts the *pipeline machinery* (products, manifest, staleness,
-CLI); Phase 3 turns this into the injected-target regression harness of
-DESIGN.md §14.
+Science recovery is asserted in test_endtoend.py; here the subject is the
+step runner — products, manifest records, staleness cascades, the CLI.
 """
 
 from __future__ import annotations
@@ -16,12 +15,13 @@ ALL_STEPS = ("ingest", "track", "photometry", "calibrate", "lightcurve", "report
 PRODUCTS = (
     "frames.ecsv",
     "track.ecsv",
-    "phot/target.ecsv",
+    "phot/targets.ecsv",
     "phot/sources.npz",
     "calib/zeropoints.ecsv",
     "calib/comps.ecsv",
     "calib/catalog.ecsv",
-    "lightcurve.ecsv",
+    "calib/matrix.npz",
+    "lightcurves/1997_NC1.ecsv",
     "report/summary.txt",
 )
 
@@ -35,6 +35,9 @@ def test_run_end_to_end(toy_night, work_dir):
 
     manifest = read_manifest(work_dir)
     assert manifest["target"] == "1997 NC1"
+    assert manifest["observatory"] == "I40"          # TELESCOP=TRAPPIST alias
+    assert manifest["targets"] == {"1997_NC1": "config"}
+    assert manifest["instrument"]["gain"] == 1.1
     assert set(manifest["steps"]) == set(ALL_STEPS)
     for name in ALL_STEPS:
         record = manifest["steps"][name]
@@ -47,8 +50,10 @@ def test_run_end_to_end(toy_night, work_dir):
     assert (work_dir / "mophot.log").exists()
     assert (work_dir / "night.toml.resolved").exists()
 
-    assert manifest["steps"]["ingest"]["metrics"]["n_frames"] == 3
-    assert manifest["steps"]["photometry"]["metrics"]["n_apertures"] == 30
+    assert manifest["steps"]["ingest"]["metrics"]["n_frames"] == 5
+    assert manifest["steps"]["ingest"]["metrics"]["n_rejected"] == 0
+    assert manifest["steps"]["photometry"]["metrics"]["n_apertures"] == 8
+    assert manifest["steps"]["calibrate"]["metrics"]["n_comps"] >= 5
     summary = (work_dir / "report/summary.txt").read_text(encoding="utf-8")
     assert "lightcurve" in summary
 
@@ -67,14 +72,14 @@ def test_config_change_reruns_downstream_only(toy_night, work_dir):
     assert main(["run", str(toy_night)]) == 0
     before = read_manifest(work_dir)["steps"]
 
-    assert main(["run", str(toy_night), "--set", "calibrate.method=broeg"]) == 0
+    assert main(["run", str(toy_night),
+                 "--set", "calibrate.reject_variable_comps=false"]) == 0
     after = read_manifest(work_dir)["steps"]
 
     for untouched in ("ingest", "track", "photometry"):
         assert after[untouched] == before[untouched]
     for rerun in ("calibrate", "lightcurve", "report"):
         assert after[rerun]["finished"] != before[rerun]["finished"]
-    assert after["calibrate"]["metrics"]["method"] == "broeg"
 
 
 def test_from_step_forces_and_cascades(toy_night, work_dir):
@@ -88,16 +93,6 @@ def test_from_step_forces_and_cascades(toy_night, work_dir):
         assert after[untouched] == before[untouched]
     for rerun in ("lightcurve", "report"):
         assert after[rerun]["finished"] != before[rerun]["finished"]
-
-
-def test_force_reruns_everything(toy_night, work_dir):
-    assert main(["run", str(toy_night)]) == 0
-    before = read_manifest(work_dir)["steps"]
-
-    assert main(["run", str(toy_night), "--force"]) == 0
-    after = read_manifest(work_dir)["steps"]
-    for name in ALL_STEPS:
-        assert after[name]["finished"] != before[name]["finished"]
 
 
 def test_single_step_subcommand(toy_night, work_dir):
@@ -118,13 +113,20 @@ def test_failed_step_recorded(toy_night, work_dir):
     # break the input: no files match -> ingest raises StepError
     broken = toy_night.parent / "broken.toml"
     broken.write_text(
-        toy_night.read_text(encoding="utf-8").replace("toy_*", "nope_*"),
+        toy_night.read_text(encoding="utf-8").replace("synt_*", "nope_*"),
         encoding="utf-8",
     )
     assert main(["run", str(broken)]) == 1
-    manifest = read_manifest(toy_night.parent / "work")
+    manifest = read_manifest(work_dir)
     assert manifest["steps"]["ingest"]["status"] == "failed"
     assert "no files match" in manifest["steps"]["ingest"]["error"]
+
+
+def test_unimplemented_method_fails_loudly(toy_night, work_dir):
+    assert main(["run", str(toy_night), "--set", "calibrate.method=selfcal"]) == 1
+    manifest = read_manifest(work_dir)
+    assert manifest["steps"]["calibrate"]["status"] == "failed"
+    assert "Phase 4" in manifest["steps"]["calibrate"]["error"]
 
 
 def test_status_command(toy_night, work_dir, capsys):

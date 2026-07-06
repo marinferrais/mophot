@@ -1,57 +1,197 @@
-"""Step 2 — track: the target's per-frame position and trail.
+"""Step 2 — track: every target's per-frame position and trail.
 
-Phase 1 stub: resolves which position provider the config implies, writes
-the ``track.ecsv`` skeleton and appends the track columns to the frames
-table. Phase 2 ports the Horizons machinery (with the on-disk cache);
-Phase 3 adds the science of DESIGN.md §4.2: RA/Dec -> pixel via each
-frame's WCS, sky motion rates, trail vectors, predicted V, phase angle,
-ranges, optional bounded centroid refinement.
+DESIGN.md §4.2: assemble the target list from the config (the SkyBoT / VSX
+bonus-target discovery lands in Phase 5), resolve each position provider
+(``horizons`` with the on-disk cache, ``file``, ``fixed``), project RA/Dec
+to pixels through each frame's WCS, compute trail endpoints from the sky
+rates x exposure, and optionally refine the position with a bounded
+centroid. Writes ``track.ecsv`` — one row per frame x target — and the
+per-target drift summary to the manifest.
 """
 
 from __future__ import annotations
 
 import numpy as np
+from astropy.coordinates import SkyCoord
+from astropy.io import fits
 from astropy.table import Table
+from astropy.wcs import WCS
 
-from ..config import config_hash
+from ..config import config_hash, target_slug
+from ..ephemeris import query_ephemeris, refine_centroid
 from ..logs import logger
-from .base import Context
+from ..phot.apertures import trail_endpoints
+from .base import Context, StepError
+from .ingest import sanitize_wcs_header
 
 NAME = "track"
 NEEDS = ("ingest",)
 PRODUCTS = ("track.ecsv",)
-SECTIONS = ("target", "track")
+SECTIONS = ("targets", "track")
 
 log = logger.getChild(NAME)
 
+EDGE_MARGIN_PX = 5.0          # in_fov requires the centre this far inside
+
+
+def _provider_arrays(target, designation, observatory, jds, ctx):
+    """Per-frame (ra, dec, ra_rate, dec_rate, v, alpha, r, delta) for one
+    target, from its provider. Rates are arcsec/hour (RA includes cos dec)."""
+    n = len(jds)
+    nan = np.full(n, np.nan)
+    zero = np.zeros(n)
+
+    if target.provider == "fixed":
+        return dict(ra=np.full(n, target.ra), dec=np.full(n, target.dec),
+                    ra_rate=zero, dec_rate=zero.copy(),
+                    v=nan.copy(), alpha=nan.copy(), r=nan.copy(), delta=nan.copy())
+
+    if target.provider == "file":
+        path = target.positions
+        base = getattr(ctx.config, "base_dir", None)
+        candidates = [path] if base is None else [path, base / path]
+        table = None
+        for cand in candidates:
+            try:
+                table = Table.read(cand)
+                break
+            except Exception:
+                continue
+        if table is None:
+            raise StepError(f"cannot read positions file {path!r}")
+        for col in ("jd", "ra", "dec"):
+            if col not in table.colnames:
+                raise StepError(f"positions file {path!r} needs a {col!r} column")
+        t = np.asarray(table["jd"], dtype=float)
+        order = np.argsort(t)
+        t = t[order]
+        ra_t = np.asarray(table["ra"], dtype=float)[order]
+        dec_t = np.asarray(table["dec"], dtype=float)[order]
+        ra = np.interp(jds, t, ra_t)
+        dec = np.interp(jds, t, dec_t)
+        # rates from the local gradient of the supplied track (deg/day -> "/hr)
+        if len(t) > 1:
+            dra = np.interp(jds, t, np.gradient(ra_t, t))
+            ddec = np.interp(jds, t, np.gradient(dec_t, t))
+        else:
+            dra = ddec = zero
+        cosd = np.cos(np.radians(dec))
+        return dict(ra=ra, dec=dec,
+                    ra_rate=dra * cosd * 3600.0 / 24.0,
+                    dec_rate=ddec * 3600.0 / 24.0,
+                    v=nan.copy(), alpha=nan.copy(), r=nan.copy(), delta=nan.copy())
+
+    # horizons (cached to disk so re-runs are offline)
+    if not designation:
+        raise StepError(
+            "target has no designation: set [target] id (or OBJECT in the headers)")
+    _, eph = query_ephemeris(designation, observatory, jds,
+                             cache_dir=ctx.store.path("calib/cache"))
+
+    def col(name, default=np.nan):
+        if name in eph.colnames:
+            return np.asarray(eph[name], dtype=float)
+        return np.full(n, default)
+
+    v = col("V")
+    for alt in ("Tmag", "Nmag"):          # comets: total/nuclear magnitude
+        if np.all(~np.isfinite(v)):
+            v = col(alt)
+    return dict(ra=col("RA"), dec=col("DEC"),
+                ra_rate=col("RA_rate", 0.0), dec_rate=col("DEC_rate", 0.0),
+                v=v, alpha=col("alpha"), r=col("r"), delta=col("delta"))
+
 
 def run(ctx: Context) -> dict:
+    cfg = ctx.config.track
     frames = ctx.store.read_table("frames.ecsv")
-    n = len(frames)
-    provider = "file" if ctx.config.target.positions else "horizons"
-    log.info("position provider: %s (stub - no positions computed yet)", provider)
+    good = ~np.asarray(frames["rejected"])
+    frames = frames[good]
+    if len(frames) == 0:
+        raise StepError("no usable frames in frames.ecsv")
+    jds = np.asarray(frames["jd_mid"], dtype=float)
+    manifest = ctx.store.load_manifest()
+    observatory = manifest.get("observatory", "")
+    object_name = manifest.get("object", "")
 
-    nan = np.full(n, np.nan)
-    track = Table({
-        "file": frames["file"],
-        # §4.2 placeholders — populated in Phases 2-3
-        "ra": nan.copy(), "dec": nan.copy(),
-        "x": nan.copy(), "y": nan.copy(),
-        "trail_px": nan.copy(),
-        "predicted_v": nan.copy(),
-    })
+    if cfg.skybot or cfg.vsx:
+        log.warning("skybot/vsx bonus-target discovery arrives in Phase 5 — "
+                    "only the configured targets are tracked")
+
+    targets = []
+    for t in ctx.config.targets:
+        slug = target_slug(t.id)
+        designation = t.id or object_name
+        tracks = _provider_arrays(t, designation, observatory, jds, ctx)
+        targets.append((slug, t, designation, tracks))
+        log.info("target %s (%s): provider %s", slug, designation or "?",
+                 t.provider)
+
+    rows = []
+    n_refined = 0
+    for i, frame in enumerate(frames):
+        path = frame["file"]
+        header = sanitize_wcs_header(fits.getheader(path))
+        wcs = WCS(header)
+        ny = int(header.get("NAXIS2", 0)) or None
+        nx = int(header.get("NAXIS1", 0)) or None
+        fwhm = float(frame["fwhm_px"])
+        exptime = float(frame["exptime"]) if np.isfinite(frame["exptime"]) else 0.0
+        data = None
+
+        for slug, t, designation, tr in targets:
+            radec = SkyCoord(tr["ra"][i], tr["dec"][i], unit="deg")
+            x, y = (float(v) for v in wcs.world_to_pixel(radec))
+            p0, p1 = trail_endpoints(wcs, radec, tr["ra_rate"][i],
+                                     tr["dec_rate"][i], exptime)
+            trail_px = float(np.hypot(*(p1 - p0)))
+            in_fov = bool(
+                nx and ny
+                and EDGE_MARGIN_PX <= x < nx - EDGE_MARGIN_PX
+                and EDGE_MARGIN_PX <= y < ny - EDGE_MARGIN_PX
+            )
+
+            xr, yr, refined = np.nan, np.nan, False
+            if cfg.centroid and in_fov and np.isfinite(fwhm):
+                if data is None:
+                    data = np.asarray(fits.getdata(path), dtype=np.float32)
+                xr, yr, refined = refine_centroid(
+                    data, x, y, box=15,
+                    max_shift=cfg.centroid_max_shift_fwhm * fwhm)
+                if not refined:
+                    xr, yr = np.nan, np.nan
+                n_refined += int(refined)
+
+            rows.append({
+                "target": slug, "origin": "config", "file": path,
+                "ra": tr["ra"][i], "dec": tr["dec"][i], "x": x, "y": y,
+                "ra_rate": tr["ra_rate"][i], "dec_rate": tr["dec_rate"][i],
+                "x0": float(p0[0]), "y0": float(p0[1]),
+                "x1": float(p1[0]), "y1": float(p1[1]),
+                "trail_px": trail_px, "predicted_v": tr["v"][i],
+                "alpha": tr["alpha"][i], "r": tr["r"][i], "delta": tr["delta"][i],
+                "in_fov": in_fov,
+                "x_refined": xr, "y_refined": yr, "refined": refined,
+            })
+
+    track = Table(rows=rows)
     cfg_hash = config_hash(ctx.config, SECTIONS)
-    ctx.store.write_table(
-        track, "track.ecsv", step=NAME, config_hash=cfg_hash,
-        inputs=["frames.ecsv"],
-    )
+    ctx.store.write_table(track, "track.ecsv", step=NAME, config_hash=cfg_hash,
+                          inputs=["frames.ecsv"])
 
-    # frames.ecsv grows per step (§7): track contributes the pixel track
-    frames["target_x"] = nan.copy()
-    frames["target_y"] = nan.copy()
-    frames["trail_px"] = nan.copy()
-    ctx.store.write_table(
-        frames, "frames.ecsv", step=NAME, config_hash=cfg_hash,
-        inputs=["frames.ecsv", "track.ecsv"],
-    )
-    return {"n_frames": n, "provider": provider}
+    ctx.store.set_manifest_key("targets", {slug: "config" for slug, *_ in targets})
+
+    metrics = {"n_targets": len(targets), "n_frames": len(frames)}
+    for slug, t, designation, tr in targets:
+        sel = track["target"] == slug
+        rate = float(np.nanmedian(np.hypot(
+            np.asarray(track["ra_rate"][sel], dtype=float),
+            np.asarray(track["dec_rate"][sel], dtype=float)))) / 60.0
+        n_fov = int(np.asarray(track["in_fov"][sel]).sum())
+        log.info("%s: %.2f arcsec/min, in FOV %d/%d frames, median trail %.1f px",
+                 slug, rate, n_fov, len(frames),
+                 float(np.nanmedian(track["trail_px"][sel])))
+        metrics[f"{slug}_in_fov"] = n_fov
+    if cfg.centroid:
+        metrics["n_refined"] = n_refined
+    return metrics

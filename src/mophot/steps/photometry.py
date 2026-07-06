@@ -1,83 +1,218 @@
 """Step 3 — photometry: detect + measure everything, once.
 
-The only expensive step (parallel over frames from Phase 3 on). Phase 1
-stub: writes the ``phot/target.ecsv`` skeleton with the configured aperture
-ladder geometry and an empty ``phot/sources.npz``, and appends the detection
-count to the frames table. Phase 3 adds the science of DESIGN.md §4.3:
-source detection, the full multi-aperture ladder with masked-annulus sky,
-forced circle/capsule target photometry, contamination and ``near_target``
-labelling.
+DESIGN.md §4.3, the only expensive step (parallel over frames; workers read
+their own FITS). Per frame: detect sources, measure **all** detections with
+the full aperture ladder + annulus sky, force-photometer **every target**
+at its track position (circle, or capsule when trailed), flag contamination
+and label detections near any target's track ``near_target`` — so no
+ensemble built later can accidentally contain a target. No decisions about
+comps/catalogs/methods here — this step measures.
 """
 
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
+
 import numpy as np
+from astropy.io import fits
 from astropy.table import Table
+from astropy.wcs import WCS
 
 from ..config import config_hash
 from ..logs import logger
-from .base import Context
+from ..noise import NoiseParams, ccd_relative_variance
+from ..phot import detect
+from ..phot.apertures import stadium_photometry
+from .base import Context, StepError
+from .ingest import sanitize_wcs_header
 
 NAME = "photometry"
 NEEDS = ("ingest", "track")
-PRODUCTS = ("phot/target.ecsv", "phot/sources.npz")
+PRODUCTS = ("phot/targets.ecsv", "phot/sources.npz")
 SECTIONS = ("photometry",)
 
 log = logger.getChild(NAME)
 
+# phot_diff defaults (become [photometry] knobs when someone needs to turn them)
+ANNULUS_OUT_FWHM = 8.0
+CONTAM_FWHM = 2.5             # a source this close (x FWHM) flags contamination
+ASTEROID_EXCLUDE_FWHM = 3.0   # detections this close to any track -> near_target
+TRAIL_MIN_FWHM = 0.3          # auto mode: capsule when trail exceeds this x FWHM
+SELF_MATCH_FWHM = 0.75        # a detection this close to the target IS the target
 
-def aperture_ladder(ctx: Context) -> tuple[str, np.ndarray]:
-    """The configured ladder: ('fixed', radii_px) or ('relative', radii_fwhm)."""
-    phot = ctx.config.photometry
+
+def _ladder(config, fwhm):
+    """Pixel radii of the aperture ladder for one frame + the kind flag."""
+    phot = config.photometry
     if phot.fixed_aperture_px:
-        return "fixed", np.asarray(phot.fixed_aperture_px, dtype=float)
+        return np.asarray(phot.fixed_aperture_px, dtype=float), True
     rr = phot.relative_radii
-    return "relative", np.linspace(rr.start, rr.stop, rr.n)
+    return np.linspace(rr.start, rr.stop, rr.n) * fwhm, False
+
+
+def _measure_one(args):
+    """Worker: measure one frame (field sources + every target). Pure data in
+    and out so it survives pickling into a process pool on Windows."""
+    (path, fwhm, radii_px, trail_mode, targets, params_dict) = args
+    params = NoiseParams(**params_dict)
+
+    with fits.open(path, memmap=False) as hdul:
+        data = np.asarray(hdul[0].data, dtype=np.float32)
+        header = sanitize_wcs_header(hdul[0].header)
+    wcs = WCS(header)
+
+    coords, peaks, _ = detect.detect_sources(data)
+    if len(coords):
+        flux, sky = detect.measure_sources(data, coords, radii_px,
+                                           ANNULUS_OUT_FWHM, fwhm)
+        world = wcs.pixel_to_world(coords[:, 0], coords[:, 1])
+        radec = np.column_stack([world.ra.deg, world.dec.deg])
+    else:
+        flux = np.empty((0, len(radii_px)))
+        sky = np.empty(0)
+        radec = np.empty((0, 2))
+
+    near_target = np.zeros(len(coords), dtype=bool)
+    n_pix = np.pi * radii_px ** 2
+    r_in, r_out = detect.annulus_radii(radii_px, ANNULUS_OUT_FWHM, fwhm)
+    n_ann = max(np.pi * (r_out ** 2 - r_in ** 2), 1.0)
+
+    target_rows = []
+    for tgt in targets:
+        xy = (tgt["x_refined"], tgt["y_refined"]) if tgt["refined"] else \
+             (tgt["x"], tgt["y"])
+        if len(coords):
+            dist = np.hypot(coords[:, 0] - xy[0], coords[:, 1] - xy[1])
+            near_target |= dist < ASTEROID_EXCLUDE_FWHM * fwhm
+        else:
+            dist = np.empty(0)
+
+        trailed = (trail_mode == "on" and tgt["trail_px"] > 0) or (
+            trail_mode == "auto" and tgt["trail_px"] > TRAIL_MIN_FWHM * fwhm)
+        if not tgt["in_fov"]:
+            tflux = np.full(len(radii_px), np.nan)
+            tsky, kind, valid = np.nan, "circle", False
+        elif trailed:
+            # shift the trail endpoints onto the (possibly refined) centre
+            mid = np.array([(tgt["x0"] + tgt["x1"]) / 2, (tgt["y0"] + tgt["y1"]) / 2])
+            p0 = np.array([tgt["x0"], tgt["y0"]]) + (np.asarray(xy) - mid)
+            p1 = np.array([tgt["x1"], tgt["y1"]]) + (np.asarray(xy) - mid)
+            tflux, tsky = stadium_photometry(
+                data, p0, p1, radii_px, ANNULUS_OUT_FWHM, fwhm,
+                sources_xy=coords, mask_radius=CONTAM_FWHM * fwhm)
+            kind, valid = "capsule", bool(np.isfinite(tflux).any())
+        else:
+            tflux, tsky = detect.measure_forced_circle(
+                data, xy, radii_px, ANNULUS_OUT_FWHM, fwhm,
+                sources_xy=coords, mask_radius=CONTAM_FWHM * fwhm)
+            kind, valid = "circle", bool(np.isfinite(tflux).any())
+
+        contaminated = bool(np.any(
+            (dist < CONTAM_FWHM * fwhm) & (dist > SELF_MATCH_FWHM * fwhm)))
+        with np.errstate(invalid="ignore"):
+            terr = np.abs(tflux) * np.sqrt(ccd_relative_variance(
+                np.abs(tflux), n_pix, n_ann, tsky if np.isfinite(tsky) else 0.0,
+                params))
+        target_rows.append({
+            "target": tgt["target"], "file": path, "sky": float(tsky),
+            "aperture_kind": kind, "valid": valid, "contaminated": contaminated,
+            "x_used": float(xy[0]), "y_used": float(xy[1]),
+            "refined": bool(tgt["refined"]),
+            "flux": tflux, "flux_err": terr,
+        })
+
+    return {
+        "file": path, "xy": coords, "radec": radec, "peak": peaks,
+        "flux": flux, "sky": sky, "near_target": near_target,
+        "radii_px": radii_px, "targets": target_rows,
+    }
 
 
 def run(ctx: Context) -> dict:
     frames = ctx.store.read_table("frames.ecsv")
-    n = len(frames)
-    kind, radii = aperture_ladder(ctx)
-    log.info("aperture ladder: %d %s radii (stub - no pixels measured yet)",
-             len(radii), kind)
+    frames = frames[~np.asarray(frames["rejected"])]
+    track = ctx.store.read_table("track.ecsv")
+    manifest = ctx.store.load_manifest()
+    inst = dict(manifest.get("instrument", {}))
+    inst.pop("observatory", None)
+    params_dict = inst or dict(gain=1.0, read_noise=10.0, diameter_cm=None,
+                               elevation_m=0.0, dark_current=0.0)
 
-    nan = np.full(n, np.nan)
-    target = Table({
-        "file": frames["file"],
-        "sky": nan.copy(),
-        "aperture_kind": ["circle"] * n,
-        "valid": np.zeros(n, dtype=bool),
-        "contaminated": np.zeros(n, dtype=bool),
-        "x_used": nan.copy(), "y_used": nan.copy(),
-        "refined": np.zeros(n, dtype=bool),
-    })
-    # one column block per aperture (§7) — NaN until Phase 3 measures
-    for a in range(len(radii)):
-        target[f"flux_{a}"] = nan.copy()
-        target[f"flux_err_{a}"] = nan.copy()
-    target.meta["aperture_ladder"] = {"kind": kind, "radii": radii.tolist()}
+    trail_mode = ctx.config.photometry.trail
+    if trail_mode not in ("auto", "on", "off"):
+        raise StepError(f"[photometry] trail must be auto|on|off, not {trail_mode!r}")
+
+    jobs = []
+    for frame in frames:
+        fwhm = float(frame["fwhm_px"])
+        radii_px, fixed = _ladder(ctx.config, fwhm)
+        rows = track[track["file"] == frame["file"]]
+        targets = [
+            {key: row[key] for key in
+             ("target", "x", "y", "x0", "y0", "x1", "y1", "trail_px",
+              "in_fov", "x_refined", "y_refined", "refined")}
+            for row in rows
+        ]
+        jobs.append((frame["file"], fwhm, radii_px, trail_mode, targets,
+                     params_dict))
+
+    n_jobs = max(1, int(ctx.config.photometry.n_jobs))
+    if n_jobs > 1:
+        with ProcessPoolExecutor(max_workers=n_jobs) as pool:
+            results = list(pool.map(_measure_one, jobs))
+    else:
+        results = [_measure_one(job) for job in jobs]
 
     cfg_hash = config_hash(ctx.config, SECTIONS)
-    ctx.store.write_table(
-        target, "phot/target.ecsv", step=NAME, config_hash=cfg_hash,
-        inputs=["frames.ecsv", "track.ecsv"],
-    )
+    n_ap = len(results[0]["radii_px"]) if results else 0
 
-    # per-frame detection lists (ragged) live in one compressed store (§7)
-    per_frame = {
-        f"frame_{i:05d}": np.empty((0, 4))  # x, y, flux, sky — Phase 3
-        for i in range(n)
+    # per-frame detection lists -> one compressed store (§7)
+    arrays = {"files": np.array([r["file"] for r in results], dtype=str)}
+    for i, r in enumerate(results):
+        arrays[f"f{i:05d}_xy"] = r["xy"]
+        arrays[f"f{i:05d}_radec"] = r["radec"]
+        arrays[f"f{i:05d}_peak"] = r["peak"]
+        arrays[f"f{i:05d}_flux"] = r["flux"]
+        arrays[f"f{i:05d}_sky"] = r["sky"]
+        arrays[f"f{i:05d}_near_target"] = r["near_target"]
+        arrays[f"f{i:05d}_radii"] = r["radii_px"]
+    np.savez_compressed(ctx.store.prepare("phot/sources.npz"), **arrays)
+
+    rows = []
+    for r in results:
+        for tgt in r["targets"]:
+            row = {k: tgt[k] for k in ("target", "file", "sky", "aperture_kind",
+                                       "valid", "contaminated", "x_used",
+                                       "y_used", "refined")}
+            for a in range(n_ap):
+                row[f"flux_{a}"] = float(tgt["flux"][a])
+                row[f"flux_err_{a}"] = float(tgt["flux_err"][a])
+                row[f"r_px_{a}"] = float(r["radii_px"][a])
+            rows.append(row)
+    targets_table = Table(rows=rows)
+    targets_table.meta["aperture_ladder"] = {
+        "n": n_ap,
+        "fixed": bool(ctx.config.photometry.fixed_aperture_px),
+        "relative_radii": list(np.linspace(
+            ctx.config.photometry.relative_radii.start,
+            ctx.config.photometry.relative_radii.stop,
+            ctx.config.photometry.relative_radii.n)),
     }
-    np.savez_compressed(
-        ctx.store.prepare("phot/sources.npz"),
-        files=np.asarray(frames["file"], dtype=str),
-        **per_frame,
-    )
+    ctx.store.write_table(targets_table, "phot/targets.ecsv", step=NAME,
+                          config_hash=cfg_hash,
+                          inputs=["frames.ecsv", "track.ecsv"])
 
-    frames["n_detected"] = np.zeros(n, dtype=int)
-    ctx.store.write_table(
-        frames, "frames.ecsv", step=NAME, config_hash=cfg_hash,
-        inputs=["frames.ecsv"],
-    )
-    return {"n_frames": n, "n_apertures": len(radii), "aperture_kind": kind}
+    # frames.ecsv grows per step (§7)
+    all_frames = ctx.store.read_table("frames.ecsv")
+    n_det = {r["file"]: len(r["xy"]) for r in results}
+    all_frames["n_detected"] = [n_det.get(f, 0) for f in all_frames["file"]]
+    ctx.store.write_table(all_frames, "frames.ecsv", step=NAME,
+                          config_hash=cfg_hash, inputs=["frames.ecsv"])
+
+    n_contam = int(sum(t["contaminated"] for r in results for t in r["targets"]))
+    return {
+        "n_frames": len(results),
+        "n_apertures": n_ap,
+        "median_n_detected": int(np.median([len(r["xy"]) for r in results])),
+        "n_contaminated": n_contam,
+    }
