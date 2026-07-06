@@ -1,62 +1,206 @@
 """Step 4 — calibrate: comparison ensemble, catalogs, zero points.
 
-Phase 3 implements the ensemble path the `broeg` method needs (DESIGN.md
-§4.4 Approach A): a master star list from the richest frame, matched
-through every frame by sky position into a dense ``(aperture, star, time)``
-matrix, with ``near_target`` detections excluded by construction and
-variable comparisons rejected via the variability index. Cheap to re-run:
-it only reads tables from step 3, never pixels.
+DESIGN.md §4.4, cheaply re-runnable (tables from step 3, never pixels). The
+field regime detected by ``track`` decides the assembly:
 
-Phase 4 adds the catalog cross-match (Approach B), per-frame / single /
-ubercal zero points, the colour term and control-star selection — the
-remaining methods fail loudly until then.
+* **tracked** — a master star list from the richest frame is matched through
+  every frame into a dense ``(aperture, star, time)`` matrix (Approach A);
+  the catalog methods cross-match it to the reference catalog and fit
+  per-(aperture, frame) zero points; ``selfcal`` runs the ubercal on the
+  fixed list.
+* **drifting** — a fixed list would vanish, so ``zeropoint`` matches each
+  frame's detections to the catalog directly and ``selfcal`` chains the
+  detections into a global star network first; ``broeg``/``broeg_zp`` need
+  common stars and fail loudly.
+
+``near_target`` detections never enter any ensemble, catalog match or
+chain. Catalog queries (footprint cone, or along-track cones when
+drifting) are cached on disk for offline re-runs. Control stars — one per
+target, the reliable comp closest to the target's brightness — are selected
+here (§4.4) and their instrumental series persisted for the solvers.
 """
 
 from __future__ import annotations
+
+import hashlib
+import json
 
 import numpy as np
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import Table
 
-from ..config import config_hash
+from ..calib import catalogs as cat_mod
+from ..calib.ensemble import (assemble_matrix, cull_blends, dense_mask,
+                              match_frames_to_master)
+from ..calib.ubercal import chain_detections, ubercal_fixed, ubercal_solve
+from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
+                               zeropoints_matrix)
+from ..config import config_hash, target_slug
 from ..logs import logger
-from ..noise import NoiseParams, comparison_variability_index
+from ..noise import NoiseParams, ccd_relative_variance, comparison_variability_index
 from .base import Context, StepError
+from .photometry import ladder_px, reference_aperture
 
 NAME = "calibrate"
 NEEDS = ("photometry",)
 PRODUCTS = ("calib/zeropoints.ecsv", "calib/comps.ecsv", "calib/catalog.ecsv",
-            "calib/matrix.npz")
+            "calib/matrix.npz", "calib/control.ecsv")
 SECTIONS = ("calibrate",)
 
 log = logger.getChild(NAME)
 
+METHODS = ("broeg", "broeg_zp", "zeropoint", "selfcal")
 MIN_SEPARATION_PX = 20.0     # blend guard between master-list stars
-MATCH_PX = 2.5               # cross-frame match tolerance (pixels)
+MATCH_PX = 2.5               # cross-frame / catalog match tolerance (pixels)
 VARIABILITY_MAX = 2.0        # comps with a higher index are rejected
 MIN_COMPS = 2
+KAPPA = 3.0                  # ZP calibrator sigma-clip
+MIN_ZP_STARS = 3
+MIN_CHAIN_FRAMES = 3         # selfcal chain: keep stars seen this often
+DRIFT_FOV_FRAC = 0.25        # field drift above this fraction of the FOV
+ANNULUS_OUT_FWHM = 8.0
+
+
+# -- inputs ------------------------------------------------------------------
 
 
 def _load_sources(store):
-    """Per-frame detection lists from phot/sources.npz."""
     with np.load(store.path("phot/sources.npz"), allow_pickle=False) as npz:
         files = list(npz["files"])
-        per_frame = []
-        for i in range(len(files)):
-            per_frame.append({
-                name: npz[f"f{i:05d}_{name}"]
-                for name in ("xy", "radec", "peak", "flux", "sky", "near_target")
-            })
+        per_frame = [
+            {name: npz[f"f{i:05d}_{name}"]
+             for name in ("xy", "radec", "peak", "flux", "sky",
+                          "near_target", "near_edge")}
+            for i in range(len(files))
+        ]
     return files, per_frame
 
 
+def _instrument(manifest):
+    inst = {k: v for k, v in manifest.get("instrument", {}).items()
+            if k != "observatory"}
+    return NoiseParams(**inst) if inst else NoiseParams(
+        gain=1.0, read_noise=10.0, diameter_cm=None, elevation_m=0.0,
+        dark_current=0.0)
+
+
+def _m_err(matrix, sky, radii_px, fwhm, params):
+    """(n_ap, n_star, n_time) instrumental-magnitude errors (CCD model)."""
+    n_pix = np.pi * radii_px ** 2                             # (n_ap, n_time)
+    r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
+    n_ann = np.maximum(np.pi * ((ANNULUS_OUT_FWHM * fwhm) ** 2 - r_in ** 2), 1.0)
+    with np.errstate(invalid="ignore"):
+        relvar = ccd_relative_variance(
+            matrix, n_pix[:, None, :], n_ann[None, None, :],
+            sky[None, :, :], params)
+    return 1.0857 * np.sqrt(relvar)
+
+
+# -- catalog (cached) ----------------------------------------------------------
+
+
+def _fetch_catalog(ctx, per_frame, band):
+    """The reference catalog for the field (or track), from the on-disk cache
+    when available (§4.4). Returns an astropy Table or None."""
+    cfg = ctx.config.calibrate
+    forced = cat_mod.resolve_catalog_key(cfg.catalog)
+    hierarchy = [forced] if forced else None
+    color_bands = ("g", "r") if cfg.color_term else None
+
+    centers, radius_deg = [], 0.0
+    for det in per_frame:
+        if len(det["radec"]) == 0:
+            continue
+        c = np.median(det["radec"], axis=0)
+        centers.append(c)
+        r = np.max(np.hypot(np.cos(np.radians(c[1]))
+                            * (det["radec"][:, 0] - c[0]),
+                            det["radec"][:, 1] - c[1]))
+        radius_deg = max(radius_deg, float(r))
+    if not centers:
+        return None
+    centers = np.asarray(centers)
+    radius = (radius_deg * 1.2 + 1.0 / 60.0) * u.deg
+
+    payload = json.dumps(["catalog-v1", cfg.catalog, band, cfg.solar_colors,
+                          bool(color_bands),
+                          np.round(centers, 5).tolist(),
+                          round(float(radius.to_value(u.deg)), 5)])
+    cache = ctx.store.path("calib/cache") / (
+        "catalog_" + hashlib.sha1(payload.encode()).hexdigest()[:12] + ".ecsv")
+    if cache.exists():
+        log.info("catalog: cache hit (%s)", cache.name)
+        return Table.read(cache, format="ascii.ecsv")
+
+    sky_centers = SkyCoord(centers[:, 0] * u.deg, centers[:, 1] * u.deg)
+    span = sky_centers[0].separation(sky_centers).max()
+    if span > radius:                      # drifting: cones along the track
+        cones = cat_mod.track_centers(sky_centers, radius)
+        out = cat_mod.query_catalog_track(
+            cones, radius, band, hierarchy=hierarchy,
+            color_bands=color_bands, solar=cfg.solar_colors)
+    else:
+        center = SkyCoord(float(np.median(centers[:, 0])) * u.deg,
+                          float(np.median(centers[:, 1])) * u.deg)
+        out = cat_mod.query_catalog(
+            center, radius, band, hierarchy=hierarchy,
+            color_bands=color_bands, solar=cfg.solar_colors)
+    if out is not None:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        out.write(cache, format="ascii.ecsv", overwrite=True)
+    return out
+
+
+# -- control stars --------------------------------------------------------------
+
+
+def _detection_series(per_frame, radec, tol_arcsec, ref_ap):
+    """One star's per-frame instrumental magnitude by nearest-detection match
+    (drifting regimes, where no dense matrix exists)."""
+    out = np.full(len(per_frame), np.nan)
+    for i, det in enumerate(per_frame):
+        if len(det["radec"]) == 0:
+            continue
+        d = np.hypot(np.cos(np.radians(radec[1]))
+                     * (det["radec"][:, 0] - radec[0]) * 3600.0,
+                     (det["radec"][:, 1] - radec[1]) * 3600.0)
+        j = int(np.argmin(d))
+        if d[j] < tol_arcsec:
+            out[i] = instrumental_mag(det["flux"][j, ref_ap:ref_ap + 1])[0]
+    return out
+
+
+def _target_median_mags(ctx, files, ref_ap):
+    """Per-target median instrumental magnitude (control-star brightness match)."""
+    targets = ctx.store.read_table("phot/targets.ecsv")
+    out = {}
+    for t in ctx.config.targets:
+        slug = target_slug(t.id)
+        rows = targets[targets["target"] == slug]
+        flux = np.asarray(rows[f"flux_{ref_ap}"], dtype=float)
+        with np.errstate(invalid="ignore"):
+            out[slug] = float(np.nanmedian(instrumental_mag(flux)))
+    return out
+
+
+def _closest(cand_mag, target_mag, valid):
+    cand = np.where(np.asarray(valid, bool), np.asarray(cand_mag, float), np.nan)
+    if not np.isfinite(cand).any():
+        return None
+    if target_mag is None or not np.isfinite(target_mag):
+        return int(np.nanargmin(cand))
+    return int(np.nanargmin(np.abs(cand - target_mag)))
+
+
+# -- the step --------------------------------------------------------------------
+
+
 def run(ctx: Context) -> dict:
-    method = ctx.config.calibrate.method
-    if method != "broeg":
-        raise StepError(
-            f"calibrate method {method!r} arrives with the Phase 4 method "
-            "matrix; Phase 3 supports --set calibrate.method=broeg")
+    cfg = ctx.config.calibrate
+    method = cfg.method
+    if method not in METHODS:
+        raise StepError(f"unknown calibrate method {method!r}; choose from {METHODS}")
 
     frames = ctx.store.read_table("frames.ecsv")
     frames = frames[~np.asarray(frames["rejected"])]
@@ -64,149 +208,378 @@ def run(ctx: Context) -> dict:
     n_time = len(files)
     if n_time != len(frames):
         raise StepError("frames.ecsv and sources.npz disagree — rerun photometry")
-
-    # master list: the richest frame's detections, minus anything near a
-    # target track, minus blends (pairs closer than MIN_SEPARATION_PX keep
-    # only the brighter star)
-    ref = int(np.argmax([len(p["xy"]) for p in per_frame]))
-    ref_det = per_frame[ref]
-    keep = ~ref_det["near_target"]
-    xy, peak = ref_det["xy"], ref_det["peak"]
-    order = np.argsort(peak)[::-1]
-    for a in order:
-        if not keep[a]:
-            continue
-        d = np.hypot(xy[:, 0] - xy[a, 0], xy[:, 1] - xy[a, 1])
-        close = keep & (d < MIN_SEPARATION_PX) & (peak < peak[a])
-        keep[close] = False
-    master_ids = np.where(keep)[0]
-    dropped_near = np.where(ref_det["near_target"])[0]
-    log.info("reference frame %s: %d detections -> %d master stars "
-             "(%d near a target, %d blend-culled)",
-             files[ref], len(xy), len(master_ids), len(dropped_near),
-             int((~keep).sum()) - len(dropped_near))
-
-    master = SkyCoord(ref_det["radec"][master_ids, 0] * u.deg,
-                      ref_det["radec"][master_ids, 1] * u.deg)
+    manifest = ctx.store.load_manifest()
+    params = _instrument(manifest)
+    jds = np.asarray(frames["jd_mid"], dtype=float)
+    fwhm = np.asarray(frames["fwhm_px"], dtype=float)
+    radii_px = ladder_px(ctx.config, fwhm)
+    n_ap = radii_px.shape[0]
+    ref_ap = reference_aperture(ctx.config)
+    band = str(frames["band"][0])
     pixscale = float(np.nanmedian(np.asarray(frames["pixscale_arcsec"], float)))
     tol_arcsec = MATCH_PX * (pixscale if np.isfinite(pixscale) else 1.0)
 
-    n_ap = per_frame[ref]["flux"].shape[1]
-    n_master = len(master_ids)
-    matrix = np.full((n_ap, n_master, n_time), np.nan)
-    sky = np.full((n_master, n_time), np.nan)
-    for i, det in enumerate(per_frame):
-        if len(det["radec"]) == 0:
-            continue
-        cand = SkyCoord(det["radec"][:, 0] * u.deg, det["radec"][:, 1] * u.deg)
-        idx, sep, _ = master.match_to_catalog_sky(cand)
-        ok = sep.arcsec < tol_arcsec
-        matrix[:, ok, i] = det["flux"][idx[ok]].T
-        sky[ok, i] = det["sky"][idx[ok]]
+    fov = manifest.get("fov_px", [0, 0])
+    drift = float(manifest.get("field_drift_px", 0.0))
+    regime = ("drifting" if min(fov) and drift > DRIFT_FOV_FRAC * min(fov)
+              else "tracked")
+    log.info("regime: %s (field drift %.1f px, FOV %s)", regime, drift, fov)
+    if regime == "drifting" and method in ("broeg", "broeg_zp"):
+        raise StepError(
+            f"method {method!r} needs a common-star ensemble but the field "
+            f"drifts {drift:.0f} px — use zeropoint or selfcal")
 
-    # dense matrix: keep stars measured (finite, positive) in every frame
-    ref_ap = n_ap // 2
-    dense = np.all(np.isfinite(matrix[ref_ap]) & (matrix[ref_ap] > 0), axis=1)
-    log.info("%d/%d master stars valid in all %d frames",
-             int(dense.sum()), n_master, n_time)
+    # ---- tracked: master list + dense matrix -------------------------------
+    matrix = np.empty((n_ap, 0, n_time))
+    comp_sky = np.empty((0, n_time))
+    comp_radec = np.empty((0, 2))
+    kept = np.zeros(0, dtype=bool)
+    vindex = np.zeros(0)
+    reasons = np.array([], dtype=object)
+    master_ids = np.array([], dtype=int)
+    ref = int(np.argmax([len(p["xy"]) for p in per_frame]))
+    ref_det = per_frame[ref]
+    if regime == "tracked":
+        keep = ~ref_det["near_target"] & ~ref_det["near_edge"]
+        cull_blends(ref_det["xy"], ref_det["peak"], keep, MIN_SEPARATION_PX)
+        master_ids = np.where(keep)[0]
+        comp_radec = ref_det["radec"][master_ids]
+        matches = match_frames_to_master(
+            comp_radec, [p["radec"] for p in per_frame], tol_arcsec)
+        matrix, comp_sky = assemble_matrix(
+            [p["flux"] for p in per_frame], [p["sky"] for p in per_frame],
+            matches, n_ap)
+        dense = dense_mask(matrix, ref_ap)
+        log.info("reference frame %s: %d master stars, %d valid in all frames",
+                 files[ref], len(master_ids), int(dense.sum()))
 
-    # variability index on the dense set (slow variables Broeg barely down-weights)
-    params = NoiseParams(**{k: v for k, v in
-                            ctx.store.load_manifest().get("instrument", {}).items()
-                            if k != "observatory"})
-    fwhm = np.asarray(frames["fwhm_px"], dtype=float)
-    r_ref = _ref_radius_px(ctx, fwhm, ref_ap)
-    n_pix = np.pi * r_ref ** 2
-    n_ann = np.maximum(np.pi * ((8.0 * fwhm) ** 2 - (5.0 * fwhm) ** 2), 1.0)
-    vindex = np.full(n_master, np.nan)
-    dense_ids = np.where(dense)[0]
-    if len(dense_ids) >= 3:
-        vindex[dense_ids] = comparison_variability_index(
-            matrix[ref_ap][dense_ids].T, sky[dense_ids].T,
-            n_pix, n_ann, np.zeros(n_time), params)
+        n_pix_ref = np.pi * radii_px[ref_ap] ** 2
+        r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
+        n_ann = np.maximum(np.pi * ((ANNULUS_OUT_FWHM * fwhm) ** 2 - r_in ** 2), 1.0)
+        vindex = np.full(len(master_ids), np.nan)
+        dense_ids = np.where(dense)[0]
+        if len(dense_ids) >= 3:
+            vindex[dense_ids] = comparison_variability_index(
+                matrix[ref_ap][dense_ids].T, comp_sky[dense_ids].T,
+                n_pix_ref, n_ann, np.zeros(n_time), params)
+        kept = dense.copy()
+        reasons = np.array([""] * len(master_ids), dtype=object)
+        reasons[~dense] = "not_in_all_frames"
+        if cfg.reject_variable_comps:
+            variable = dense & (vindex > VARIABILITY_MAX)
+            kept &= ~variable
+            reasons[variable] = "variable"
+            if variable.any():
+                log.info("rejected %d variable comp(s), index > %.1f",
+                         int(variable.sum()), VARIABILITY_MAX)
+        if method != "zeropoint" and int(kept.sum()) < MIN_COMPS:
+            raise StepError(f"only {int(kept.sum())} usable comparison stars — "
+                            "field too sparse for the ensemble")
 
-    kept = dense.copy()
-    reasons = np.array([""] * n_master, dtype=object)
-    reasons[~dense] = "not_in_all_frames"
-    if ctx.config.calibrate.reject_variable_comps:
-        variable = dense & (vindex > VARIABILITY_MAX)
-        kept &= ~variable
-        reasons[variable] = "variable"
-        if variable.any():
-            log.info("rejected %d variable comp(s), index > %.1f",
-                     int(variable.sum()), VARIABILITY_MAX)
-    if int(kept.sum()) < MIN_COMPS:
-        raise StepError(f"only {int(kept.sum())} usable comparison stars — "
-                        "field too sparse for the ensemble")
+    # ---- catalog ------------------------------------------------------------
+    catalog = None
+    cat_mag_comp = np.full(int(kept.sum()), np.nan)
+    cat_err_comp = np.full(int(kept.sum()), np.nan)
+    cat_color_comp = np.full(int(kept.sum()), np.nan)
+    if method in ("broeg_zp", "zeropoint"):
+        catalog = _fetch_catalog(ctx, per_frame, band)
+        if catalog is None or len(catalog) < MIN_ZP_STARS:
+            raise StepError(
+                f"no reference catalog with >= {MIN_ZP_STARS} stars in band "
+                f"{band!r} — check [calibrate] catalog / network / cache")
+        log.info("catalog: %s, %d stars (%s)", catalog.meta.get("catalog", "?"),
+                 len(catalog), band)
+        if regime == "tracked" and int(kept.sum()):
+            comps_sky_pos = SkyCoord(comp_radec[kept][:, 0] * u.deg,
+                                     comp_radec[kept][:, 1] * u.deg)
+            cat_pos = SkyCoord(np.asarray(catalog["ra"], float) * u.deg,
+                               np.asarray(catalog["dec"], float) * u.deg)
+            idx, sep, _ = comps_sky_pos.match_to_catalog_sky(cat_pos)
+            ok = sep.arcsec < tol_arcsec
+            cat_mag_comp[ok] = np.asarray(catalog["mag"], float)[idx[ok]]
+            cat_err_comp[ok] = np.asarray(catalog["mag_err"], float)[idx[ok]]
+            if "color" in catalog.colnames:
+                cat_color_comp[ok] = np.asarray(catalog["color"], float)[idx[ok]]
+            log.info("%d/%d comps carry a catalog magnitude",
+                     int(ok.sum()), int(kept.sum()))
 
+    # ---- zero points ---------------------------------------------------------
+    zp = np.full((n_ap, n_time), np.nan)
+    zp_err = np.full((n_ap, n_time), np.nan)
+    n_used = np.zeros(n_time, dtype=int)
+    color_coeff = np.zeros(n_ap)
+    chain_info = None
+    if method in ("broeg_zp", "zeropoint") and regime == "tracked":
+        comp_flux_kept = matrix[:, kept, :]
+        m_inst = instrumental_mag(comp_flux_kept)
+        m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px, fwhm, params)
+        valid_pf = np.isfinite(m_inst[ref_ap]).T
+        zp, zp_err, n_used, color_coeff, _good = zeropoints_matrix(
+            m_inst, m_err, cat_mag_comp, cat_err_comp, valid_pf,
+            color=cat_color_comp, color_term=cfg.color_term,
+            robust=cfg.zp_robust, kappa=KAPPA, min_stars=MIN_ZP_STARS,
+            ref_ap=ref_ap)
+    elif method == "zeropoint":                      # drifting: detect mode
+        use = [~p["near_target"] & ~p["near_edge"] for p in per_frame]
+        det_radec = [p["radec"][u] for p, u in zip(per_frame, use)]
+        det_flux = [p["flux"][u] for p, u in zip(per_frame, use)]
+        det_sky = [p["sky"][u] for p, u in zip(per_frame, use)]
+        zp, zp_err, n_used, C_glob, _zp_used, cat_counts = zeropoints_detections(
+            det_radec, det_flux, det_sky,
+            np.column_stack([np.asarray(catalog["ra"], float),
+                             np.asarray(catalog["dec"], float)]),
+            np.asarray(catalog["mag"], float),
+            np.asarray(catalog["mag_err"], float),
+            radii_px, fwhm, params, tol_arcsec,
+            cat_color=(np.asarray(catalog["color"], float)
+                       if "color" in catalog.colnames else None),
+            color_term=cfg.color_term, robust=cfg.zp_robust,
+            kappa=KAPPA, min_stars=MIN_ZP_STARS, ref_ap=ref_ap)
+        color_coeff = np.full(n_ap, C_glob)
+        chain_info = ("catalog", cat_counts)
+    elif method == "selfcal":
+        if regime == "tracked":
+            comp_flux_kept = matrix[:, kept, :]
+            m_inst = instrumental_mag(comp_flux_kept)[ref_ap].T   # (t, star)
+            m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px,
+                           fwhm, params)[ref_ap].T
+            _M, zp_frame, n_used = ubercal_fixed(
+                m_inst, m_err, np.isfinite(m_inst))
+            zp[ref_ap] = -zp_frame            # mag_cal = m_inst + zp
+            zp_err[ref_ap] = 0.0
+        else:
+            use = [~p["near_target"] & ~p["near_edge"] for p in per_frame]
+            det_radec = [p["radec"][u] for p, u in zip(per_frame, use)]
+            det_flux = [p["flux"][u] for p, u in zip(per_frame, use)]
+            det_sky = [p["sky"][u] for p, u in zip(per_frame, use)]
+            assign, n_glob, counts, gradec = chain_detections(
+                [r[:, 0] for r in det_radec], [r[:, 1] for r in det_radec],
+                tol_arcsec)
+            keep_chain = counts >= MIN_CHAIN_FRAMES
+            remap = np.full(n_glob, -1, dtype=int)
+            remap[keep_chain] = np.arange(int(keep_chain.sum()))
+            n_star = int(keep_chain.sum())
+            if n_star < MIN_ZP_STARS:
+                raise StepError(
+                    f"self-cal chaining found only {n_star} stars seen in "
+                    f">= {MIN_CHAIN_FRAMES} frames; cannot solve the ubercal")
+            log.info("chained %d detections into %d persistent stars",
+                     n_glob, n_star)
+            f_rows, s_rows, m_vals, w_vals = [], [], [], []
+            n_pix_ref = np.pi * radii_px[ref_ap] ** 2
+            r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
+            n_ann = np.maximum(
+                np.pi * ((ANNULUS_OUT_FWHM * fwhm) ** 2 - r_in ** 2), 1.0)
+            for i in range(n_time):
+                ids = assign[i]
+                if ids.size == 0:
+                    continue
+                gid = remap[ids]
+                sel = gid >= 0
+                if not sel.any():
+                    continue
+                flux_i = det_flux[i][sel, ref_ap]
+                sky_i = det_sky[i][sel]
+                relvar = ccd_relative_variance(flux_i, n_pix_ref[i],
+                                               n_ann[i], sky_i, params)
+                merr = 1.0857 * np.sqrt(relvar)
+                minst = instrumental_mag(flux_i)
+                ok = np.isfinite(minst) & np.isfinite(merr) & (merr > 0)
+                f_rows.append(np.full(int(ok.sum()), i))
+                s_rows.append(gid[sel][ok])
+                m_vals.append(minst[ok])
+                w_vals.append(1.0 / merr[ok])
+            M_chain, zp_frame, keep_obs = ubercal_solve(
+                np.concatenate(f_rows), np.concatenate(s_rows),
+                np.concatenate(m_vals), np.concatenate(w_vals),
+                n_star, n_time)
+            zp[ref_ap] = -zp_frame
+            zp_err[ref_ap] = 0.0
+            n_used = np.bincount(np.concatenate(f_rows)[keep_obs],
+                                 minlength=n_time)
+            chain_info = ("chained", counts[keep_chain], gradec[keep_chain],
+                          M_chain)
+
+    if method in ("broeg_zp", "zeropoint") and np.isfinite(zp[ref_ap]).sum() < 2:
+        raise StepError("zero-point fit failed on (almost) every frame — "
+                        "too few catalog matches?")
+
+    # ---- control star per target (§4.4) -------------------------------------
     cfg_hash = config_hash(ctx.config, SECTIONS)
+    tgt_mags = _target_median_mags(ctx, files, ref_ap)
+    control_meta = {}
+    control_rows = []
+    for slug, tmag in tgt_mags.items():
+        info = None
+        if regime == "tracked" and int(kept.sum()):
+            kept_ids = np.where(kept)[0]
+            m_comp = instrumental_mag(matrix[ref_ap][kept_ids])   # (n_kept, t)
+            with np.errstate(invalid="ignore"):
+                med = np.nanmedian(m_comp, axis=1)
+            need_cat = method in ("broeg_zp", "zeropoint")
+            cand_ok = np.isfinite(med)
+            if need_cat:
+                cand_ok &= np.isfinite(cat_mag_comp)
+            k = _closest(med, tmag, cand_ok)
+            if k is not None:
+                series = m_comp[k]
+                info = {"comp_id": int(kept_ids[k]), "matrix_col": int(k),
+                        "ra": float(comp_radec[kept_ids[k], 0]),
+                        "dec": float(comp_radec[kept_ids[k], 1]),
+                        "catalog_mag": (float(cat_mag_comp[k]) if need_cat
+                                        else float("nan")),
+                        "kind": "catalog" if need_cat else "relative"}
+        elif chain_info is not None and chain_info[0] == "catalog":
+            counts = chain_info[1]
+            floor = max(MIN_ZP_STARS, 0.3 * n_time)
+            cand_ok = counts >= floor
+            if not cand_ok.any():
+                cand_ok = counts >= MIN_ZP_STARS
+            k = _closest(np.asarray(catalog["mag"], float), tmag, cand_ok)
+            if k is not None:
+                radec_k = (float(catalog["ra"][k]), float(catalog["dec"][k]))
+                series = _detection_series(per_frame, radec_k, tol_arcsec, ref_ap)
+                info = {"comp_id": -1, "matrix_col": -1,
+                        "ra": radec_k[0], "dec": radec_k[1],
+                        "catalog_mag": float(catalog["mag"][k]),
+                        "kind": "catalog"}
+        elif chain_info is not None and chain_info[0] == "chained":
+            counts_c, gradec_c, M_chain = chain_info[1], chain_info[2], chain_info[3]
+            cand_ok = counts_c >= max(MIN_ZP_STARS, min(10, n_time))
+            k = _closest(M_chain, tmag, cand_ok)
+            if k is not None:
+                radec_k = (float(gradec_c[k, 0]), float(gradec_c[k, 1]))
+                series = _detection_series(per_frame, radec_k, tol_arcsec, ref_ap)
+                info = {"comp_id": -1, "matrix_col": -1,
+                        "ra": radec_k[0], "dec": radec_k[1],
+                        "catalog_mag": float("nan"), "kind": "relative"}
+        if info is not None:
+            control_meta[slug] = info
+            control_rows += [{"target": slug, "file": f, "m_inst": float(m)}
+                             for f, m in zip(files, series)]
+    ctx.store.set_manifest_key("control", control_meta)
+    control_table = (Table(rows=control_rows) if control_rows
+                     else Table(names=("target", "file", "m_inst"),
+                                dtype=("U64", "U256", float)))
+    ctx.store.write_table(control_table, "calib/control.ecsv", step=NAME,
+                          config_hash=cfg_hash, inputs=["phot/targets.ecsv"])
 
-    # census of every master candidate (§7), near-target rejects included
+    # ---- products ------------------------------------------------------------
     rows = []
-    for j, mid in enumerate(master_ids):
-        rows.append({
-            "comp_id": j, "ra": float(ref_det["radec"][mid, 0]),
-            "dec": float(ref_det["radec"][mid, 1]),
-            "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
-            "variability_index": float(vindex[j]), "weight": np.nan,
-            "kept": bool(kept[j]), "drop_reason": str(reasons[j]),
-            "near_target": False,
-        })
-    for k, mid in enumerate(dropped_near):
-        rows.append({
-            "comp_id": n_master + k, "ra": float(ref_det["radec"][mid, 0]),
-            "dec": float(ref_det["radec"][mid, 1]),
-            "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
-            "variability_index": np.nan, "weight": np.nan,
-            "kept": False, "drop_reason": "near_target", "near_target": True,
-        })
-    ctx.store.write_table(Table(rows=rows), "calib/comps.ecsv", step=NAME,
+    if regime == "tracked":
+        for j, mid in enumerate(master_ids):
+            rows.append({
+                "comp_id": j, "ra": float(comp_radec[j, 0]),
+                "dec": float(comp_radec[j, 1]),
+                "cat_mag": float(_kept_value(cat_mag_comp, kept, j)),
+                "cat_mag_err": float(_kept_value(cat_err_comp, kept, j)),
+                "cat_color": float(_kept_value(cat_color_comp, kept, j)),
+                "variability_index": float(vindex[j]), "weight": np.nan,
+                "kept": bool(kept[j]), "drop_reason": str(reasons[j]),
+                "near_target": False,
+            })
+        for k, mid in enumerate(np.where(ref_det["near_target"])[0]):
+            rows.append({
+                "comp_id": len(master_ids) + k,
+                "ra": float(ref_det["radec"][mid, 0]),
+                "dec": float(ref_det["radec"][mid, 1]),
+                "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
+                "variability_index": np.nan, "weight": np.nan,
+                "kept": False, "drop_reason": "near_target", "near_target": True,
+            })
+    elif chain_info is not None and chain_info[0] == "chained":
+        counts_c, gradec_c, M_chain = chain_info[1], chain_info[2], chain_info[3]
+        for j in range(len(counts_c)):
+            rows.append({
+                "comp_id": j, "ra": float(gradec_c[j, 0]),
+                "dec": float(gradec_c[j, 1]),
+                "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
+                "variability_index": np.nan, "weight": np.nan,
+                "kept": True, "drop_reason": "", "near_target": False,
+            })
+    elif chain_info is not None and chain_info[0] == "catalog":
+        counts = chain_info[1]
+        for j in range(len(counts)):
+            if counts[j] == 0:
+                continue
+            rows.append({
+                "comp_id": j, "ra": float(catalog["ra"][j]),
+                "dec": float(catalog["dec"][j]),
+                "cat_mag": float(catalog["mag"][j]),
+                "cat_mag_err": float(catalog["mag_err"][j]),
+                "cat_color": float(catalog["color"][j]) if "color" in
+                catalog.colnames else np.nan,
+                "variability_index": np.nan, "weight": np.nan,
+                "kept": bool(counts[j] >= MIN_ZP_STARS),
+                "drop_reason": "" if counts[j] >= MIN_ZP_STARS else "few_matches",
+                "near_target": False,
+            })
+    comps_table = (Table(rows=rows) if rows else Table())
+    ctx.store.write_table(comps_table, "calib/comps.ecsv", step=NAME,
                           config_hash=cfg_hash, inputs=["phot/sources.npz"])
 
-    # the dense comp cube the solvers consume (bulky -> compressed store)
+    target_color = (float(np.nanmedian(np.asarray(catalog["color"], float)))
+                    if (catalog is not None and "color" in catalog.colnames
+                        and cfg.color_term) else np.nan)
     np.savez_compressed(
         ctx.store.prepare("calib/matrix.npz"),
-        comp_flux=matrix[:, kept, :], comp_sky=sky[kept, :],
-        comp_ra=ref_det["radec"][master_ids[kept], 0],
-        comp_dec=ref_det["radec"][master_ids[kept], 1],
-        files=np.array(files, dtype=str),
-        jd=np.asarray(frames["jd_mid"], dtype=float),
+        comp_flux=matrix[:, kept, :] if regime == "tracked" else
+        np.empty((n_ap, 0, n_time)),
+        comp_sky=comp_sky[kept, :] if regime == "tracked" else
+        np.empty((0, n_time)),
+        comp_ra=comp_radec[kept][:, 0] if regime == "tracked" else np.empty(0),
+        comp_dec=comp_radec[kept][:, 1] if regime == "tracked" else np.empty(0),
+        comp_cat_mag=cat_mag_comp, comp_cat_err=cat_err_comp,
+        comp_cat_color=cat_color_comp,
+        zp=zp, zp_err=zp_err, color_coeff=color_coeff,
+        target_color=target_color, ref_ap=ref_ap,
+        files=np.array(files, dtype=str), jd=jds,
+        regime=np.array(regime), method=np.array(method),
     )
 
-    # broeg is relative: no zero points yet (Phase 4 fills these for the
-    # catalog methods) — the table still exists so the §7 contract holds
-    nancol = np.full(n_time, np.nan)
     ctx.store.write_table(
-        Table({"file": files, "zp": nancol, "zp_err": nancol.copy(),
-               "n_used": np.zeros(n_time, dtype=int),
-               "method": [method] * n_time}),
+        Table({"file": files, "zp": zp[ref_ap], "zp_err": zp_err[ref_ap],
+               "n_used": n_used, "method": [method] * n_time}),
         "calib/zeropoints.ecsv", step=NAME, config_hash=cfg_hash,
         inputs=["phot/sources.npz"])
     ctx.store.write_table(
-        Table(names=("ra", "dec", "mag", "mag_err", "color"),
-              dtype=(float,) * 5),
+        catalog if catalog is not None else Table(
+            names=("ra", "dec", "mag", "mag_err", "color"), dtype=(float,) * 5),
         "calib/catalog.ecsv", step=NAME, config_hash=cfg_hash, inputs=[])
 
     all_frames = ctx.store.read_table("frames.ecsv")
-    all_frames["zp"] = np.nan
-    all_frames["zp_err"] = np.nan
-    all_frames["n_zp_stars"] = 0
+    by_file = {f: i for i, f in enumerate(files)}
+    idx = np.array([by_file.get(f, -1) for f in all_frames["file"]])
+    ok = idx >= 0
+    for col, arr in (("zp", zp[ref_ap]), ("zp_err", zp_err[ref_ap])):
+        vals = np.full(len(all_frames), np.nan)
+        vals[ok] = arr[idx[ok]]
+        all_frames[col] = vals
+    nz = np.zeros(len(all_frames), dtype=int)
+    nz[ok] = n_used[idx[ok]]
+    all_frames["n_zp_stars"] = nz
     ctx.store.write_table(all_frames, "frames.ecsv", step=NAME,
                           config_hash=cfg_hash,
                           inputs=["frames.ecsv", "calib/zeropoints.ecsv"])
 
-    return {
-        "method": method,
-        "n_comps": int(kept.sum()),
-        "n_variable_rejected": int((reasons == "variable").sum()),
-        "n_near_target": len(dropped_near),
+    metrics = {
+        "method": method, "regime": regime,
+        "n_comps": int(kept.sum()) if regime == "tracked" else
+        int(len(comps_table)) if len(comps_table) else 0,
+        "n_controls": len(control_meta),
     }
+    if method in ("broeg_zp", "zeropoint"):
+        metrics["catalog"] = str(catalog.meta.get("catalog", "?"))
+        metrics["median_zp_err"] = round(float(np.nanmedian(zp_err[ref_ap])), 4)
+        if cfg.color_term:
+            metrics["color_coeff"] = round(float(color_coeff[ref_ap]), 4)
+    if regime == "tracked":
+        metrics["n_variable_rejected"] = int((reasons == "variable").sum())
+    return metrics
 
 
-def _ref_radius_px(ctx, fwhm, ref_ap):
-    """Pixel radius of the representative aperture, per frame."""
-    phot = ctx.config.photometry
-    if phot.fixed_aperture_px:
-        return np.full_like(fwhm, float(phot.fixed_aperture_px[ref_ap]))
-    rr = phot.relative_radii
-    return np.linspace(rr.start, rr.stop, rr.n)[ref_ap] * fwhm
+def _kept_value(kept_array, kept_mask, master_index):
+    """Value from a kept-comps array for master index j (NaN if not kept)."""
+    if not kept_mask[master_index]:
+        return np.nan
+    return kept_array[int(np.sum(kept_mask[:master_index]))]

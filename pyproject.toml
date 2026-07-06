@@ -13,6 +13,8 @@ dependencies = [
     "numpy>=1.26",
     "astropy>=6.0",
     "astroquery>=0.4.7",
+    "scipy>=1.11",
+    "eloy>=0.0.11b0",
 ]
 
 [project.optional-dependencies]

@@ -95,6 +95,19 @@ class LightcurveConfig:
     bin_size: float = 0.005
     rescale_errors: bool = True
     red_noise: bool = True
+    min_aperture_px: float = 0.0   # optimal-aperture floor (0 = off)
+    snr_min: float = 5.0           # LOW_SNR flag below this
+    max_zp_err: float = 0.05       # POOR_ZP flag above this (mag)
+
+
+@dataclass
+class MetadataConfig:
+    """Observer metadata for the ALCDEF export (all optional)."""
+
+    observers: str = ""
+    contact_name: str = ""
+    contact_info: str = ""
+    telescope: str = ""
 
 
 @dataclass
@@ -113,6 +126,7 @@ SECTIONS: dict[str, type] = {
     "photometry": PhotometryConfig,
     "calibrate": CalibrateConfig,
     "lightcurve": LightcurveConfig,
+    "metadata": MetadataConfig,
     "report": ReportConfig,
 }
 
@@ -128,6 +142,7 @@ class Config:
     photometry: PhotometryConfig = field(default_factory=PhotometryConfig)
     calibrate: CalibrateConfig = field(default_factory=CalibrateConfig)
     lightcurve: LightcurveConfig = field(default_factory=LightcurveConfig)
+    metadata: MetadataConfig = field(default_factory=MetadataConfig)
     report: ReportConfig = field(default_factory=ReportConfig)
 
     # Set after construction (plain attributes, excluded from asdict/hash):
@@ -448,6 +463,15 @@ id = ""                    # default: OBJECT header
 # bin_size = 0.005
 # rescale_errors = true
 # red_noise = true
+# min_aperture_px = 0.0     # optimal-aperture floor (0 = off)
+# snr_min = 5.0             # LOW_SNR flag below this
+# max_zp_err = 0.05         # POOR_ZP flag above this (mag)
+
+[metadata]                  # observer info for the ALCDEF export (all optional)
+# observers = "J. Observer"
+# contact_name = "J. Observer"
+# contact_info = "observer@example.com"
+# telescope = "0.6m f/8 + CCD"
 
 [report]
 # video = true

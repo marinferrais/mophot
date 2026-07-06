@@ -172,6 +172,9 @@ def run(ctx: Context) -> dict:
                 "instrument",
                 {"observatory": observatory,
                  **vars(registry.noise_params(observatory, header=header))})
+            ctx.store.set_manifest_key(
+                "fov_px", [int(header.get("NAXIS1", 0)),
+                           int(header.get("NAXIS2", 0))])
         if not object_name:
             object_name = _header_str(header, registry, "object", observatory)
 

@@ -169,7 +169,7 @@ def test_resolved_toml_round_trip(tmp_path):
     frozen = write_config(tmp_path, to_toml(original))
     reloaded = Config.from_toml(frozen)
     for section in ("paths", "ingest", "track", "photometry",
-                    "calibrate", "lightcurve", "report"):
+                    "calibrate", "lightcurve", "metadata", "report"):
         assert getattr(reloaded, section) == getattr(original, section)
     assert reloaded.targets == original.targets       # incl. NaN-free ra/dec
 
@@ -177,7 +177,7 @@ def test_resolved_toml_round_trip(tmp_path):
 def test_template_parses_with_defaults(tmp_path):
     raw = tomllib.loads(TEMPLATE)
     assert set(raw) == {"paths", "target", "ingest", "track", "photometry",
-                        "calibrate", "lightcurve", "report"}
+                        "calibrate", "lightcurve", "metadata", "report"}
     config = Config.from_toml(write_config(tmp_path, TEMPLATE))
     assert config.calibrate.method == "zeropoint"
     assert config.primary.provider == "horizons"

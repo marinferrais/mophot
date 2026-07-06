@@ -129,12 +129,22 @@ def run(ctx: Context) -> dict:
 
     rows = []
     n_refined = 0
+    ref_center = None            # frame-0 field centre, for the drift metric
+    drift_px = []
     for i, frame in enumerate(frames):
         path = frame["file"]
         header = sanitize_wcs_header(fits.getheader(path))
         wcs = WCS(header)
         ny = int(header.get("NAXIS2", 0)) or None
         nx = int(header.get("NAXIS1", 0)) or None
+
+        # field drift (§4.2): where the first frame's centre lands in this
+        # frame's pixels — this is what decides tracked vs drifting handling
+        if nx and ny:
+            if ref_center is None:
+                ref_center = wcs.pixel_to_world(nx / 2.0, ny / 2.0)
+            cx, cy = (float(v) for v in wcs.world_to_pixel(ref_center))
+            drift_px.append(float(np.hypot(cx - nx / 2.0, cy - ny / 2.0)))
         fwhm = float(frame["fwhm_px"])
         exptime = float(frame["exptime"]) if np.isfinite(frame["exptime"]) else 0.0
         data = None
@@ -180,8 +190,12 @@ def run(ctx: Context) -> dict:
                           inputs=["frames.ecsv"])
 
     ctx.store.set_manifest_key("targets", {slug: "config" for slug, *_ in targets})
+    field_drift = float(np.max(drift_px)) if drift_px else 0.0
+    ctx.store.set_manifest_key("field_drift_px", round(field_drift, 2))
+    log.info("field drift over the night: %.1f px", field_drift)
 
-    metrics = {"n_targets": len(targets), "n_frames": len(frames)}
+    metrics = {"n_targets": len(targets), "n_frames": len(frames),
+               "field_drift_px": round(field_drift, 2)}
     for slug, t, designation, tr in targets:
         sel = track["target"] == slug
         rate = float(np.nanmedian(np.hypot(

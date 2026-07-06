@@ -1,14 +1,19 @@
 """Synthetic night generator (DESIGN.md §14).
 
-Renders FITS frames with a valid TAN WCS, fixed field stars, per-frame
-transparency variations, and injected targets with known truth:
+Renders FITS frames with a valid TAN WCS, field stars fixed on the sky,
+per-frame transparency variations, and injected targets with known truth:
 
-* a **moving target** on a linear pixel track with an optional sinusoidal
+* a **moving target** on a linear track with an optional sinusoidal
   lightcurve (the asteroid);
-* optionally a **variable star** among the field stars (a fixed target).
+* optionally a **variable star** among the field stars (a fixed target);
+* optionally a **drifting field** (non-sidereal tracking): the WCS
+  reference pixel shifts every frame, so stars sweep through the detector
+  while anything at fixed pixel position stays put — the regime that forces
+  the detect/chained calibration paths.
 
-The pipeline must recover the injected curves within the reported errors —
-this module is the ground truth every end-to-end test compares against.
+``scene_catalog`` turns the injected star truth into a photometric
+reference catalog with a known zero point, so the catalog-calibrated
+methods can be tested offline against absolute truth.
 """
 
 from __future__ import annotations
@@ -30,10 +35,11 @@ class SceneTruth:
 
     files: list
     jd_mid: np.ndarray            # (n_frames,) mid-exposure JD
-    wcs: WCS
+    wcs: WCS                      # frame-0 WCS
     shape: tuple
     exptime: float
-    star_xy: np.ndarray           # (n_stars, 2) pixel positions (tracked field)
+    star_xy: np.ndarray           # (n_stars, 2) frame-0 pixel positions
+    star_radec: np.ndarray        # (n_stars, 2) deg (fixed on the sky)
     star_flux: np.ndarray         # (n_stars,) base flux (ADU)
     transparency: np.ndarray      # (n_frames,) multiplicative
     target_xy: np.ndarray         # (n_frames, 2) moving-target pixel track
@@ -44,6 +50,7 @@ class SceneTruth:
     variable_radec: tuple | None  # (ra, dec) deg
     fwhm_px: float
     background: float
+    field_drift_step: tuple = (0.0, 0.0)   # star pixel drift per frame
     extras: dict = field(default_factory=dict)
 
     def target_mag_rel(self) -> np.ndarray:
@@ -55,11 +62,26 @@ class SceneTruth:
         m = -2.5 * np.log10(self.variable_flux)
         return m - np.median(m)
 
+    def target_mag_abs(self, zp: float) -> np.ndarray:
+        """Injected apparent magnitude on a catalog system with ``zp``
+        (matches :func:`scene_catalog` built with the same ``zp``)."""
+        return zp - 2.5 * np.log10(self.target_flux)
+
 
 def _gaussian(shape, x0, y0, total_flux, sigma):
     yy, xx = np.mgrid[0:shape[0], 0:shape[1]].astype(float)
     peak = total_flux / (2 * np.pi * sigma ** 2)
     return peak * np.exp(-((xx - x0) ** 2 + (yy - y0) ** 2) / (2 * sigma ** 2))
+
+
+def _make_wcs(shape, crpix_offset=(0.0, 0.0)):
+    ny, nx = shape
+    wcs = WCS(naxis=2)
+    wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    wcs.wcs.crval = [150.0, 20.0]
+    wcs.wcs.crpix = [nx / 2.0 + crpix_offset[0], ny / 2.0 + crpix_offset[1]]
+    wcs.wcs.cdelt = [-PIXEL_SCALE, PIXEL_SCALE]
+    return wcs
 
 
 def make_night(
@@ -77,11 +99,12 @@ def make_night(
     target_amp=0.0,              # sinusoidal fractional amplitude of the target
     target_period_frames=6.0,
     target_start=(20.0, 25.0),
-    target_step=(1.6, 0.9),      # px/frame (≈ moving-target drift)
+    target_step=(1.6, 0.9),      # px/frame relative to frame 0 (sky motion)
     variable_star=False,
     variable_amp=0.10,
     variable_period_frames=5.0,
     transparency_amp=0.05,       # per-frame throughput variations
+    field_drift_step=(0.0, 0.0),  # px/frame star drift (non-sidereal tracking)
     object_name="1997 NC1",
     telescope="TRAPPIST",        # registry alias -> I40
     filter_name="R",
@@ -91,34 +114,43 @@ def make_night(
     data_dir.mkdir(parents=True, exist_ok=True)
     ny, nx = shape
     sigma = fwhm_px / 2.355
+    drift = np.asarray(field_drift_step, dtype=float)
+    base_wcs = _make_wcs(shape)
 
-    wcs = WCS(naxis=2)
-    wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
-    wcs.wcs.crval = [150.0, 20.0]
-    wcs.wcs.crpix = [nx / 2.0, ny / 2.0]
-    wcs.wcs.cdelt = [-PIXEL_SCALE, PIXEL_SCALE]
-
-    # fixed field stars (tracked field), kept away from the edges, from the
-    # moving target's corridor and from each other (no blends by construction)
-    margin = 14.0
+    # target track defined in frame-0 pixels -> RA/Dec (its sky motion)
     tgt0 = np.asarray(target_start, dtype=float)
     step = np.asarray(target_step, dtype=float)
-    track = tgt0[None, :] + step[None, :] * np.arange(n_frames)[:, None]
+    track0 = tgt0[None, :] + step[None, :] * np.arange(n_frames)[:, None]
+    sky_t = base_wcs.pixel_to_world(track0[:, 0], track0[:, 1])
+    target_radec = np.column_stack([sky_t.ra.deg, sky_t.dec.deg])
+
+    # field stars fixed on the sky; base pixels drawn over the swept area so
+    # a drifting field keeps a usable star density in every frame
+    margin = 14.0
+    total = drift * (n_frames - 1)
+    x_lo = margin - max(total[0], 0.0)
+    x_hi = nx - margin - min(total[0], 0.0)
+    y_lo = margin - max(total[1], 0.0)
+    y_hi = ny - margin - min(total[1], 0.0)
     min_sep = 7.0 * fwhm_px
     placed: list = []
     attempts = 0
     while len(placed) < n_stars:
         attempts += 1
-        if attempts > 20000:
+        if attempts > 40000:
             raise RuntimeError("scene too crowded: cannot place separated stars")
-        cand = np.array([rng.uniform(margin, nx - margin),
-                         rng.uniform(margin, ny - margin)])
-        if np.min(np.hypot(*(track - cand).T)) < 6 * fwhm_px:
+        cand = np.array([rng.uniform(x_lo, x_hi), rng.uniform(y_lo, y_hi)])
+        # keep clear of the target's per-frame positions (in each frame's pixels)
+        tgt_px = track0 + drift[None, :] * np.arange(n_frames)[:, None]
+        star_px = cand[None, :] + drift[None, :] * np.arange(n_frames)[:, None]
+        if np.min(np.hypot(*(tgt_px - star_px).T)) < 6 * fwhm_px:
             continue
         if placed and np.min(np.hypot(*(np.array(placed) - cand).T)) < min_sep:
             continue
         placed.append(cand)
     star_xy = np.array(placed)
+    sky_s = base_wcs.pixel_to_world(star_xy[:, 0], star_xy[:, 1])
+    star_radec = np.column_stack([sky_s.ra.deg, sky_s.dec.deg])
     star_flux = rng.uniform(2.0e4, 3.0e5, n_stars)
 
     phase = 2 * np.pi * np.arange(n_frames)
@@ -132,18 +164,22 @@ def make_night(
     jd0 = 2460500.5
     jd_mid = jd0 + (np.arange(n_frames) * cadence_s) / 86400.0
     files = []
+    target_xy = np.empty((n_frames, 2))
     for i in range(n_frames):
+        wcs_i = _make_wcs(shape, crpix_offset=tuple(i * drift))
+        sx, sy = wcs_i.world_to_pixel(sky_s)
+        tx, ty = (float(v) for v in wcs_i.world_to_pixel(sky_t[i]))
+        target_xy[i] = (tx, ty)
+
         img = np.full(shape, background, dtype=float)
         for k in range(n_stars):
             flux_k = vflux[i] if (variable_star and k == 0) else star_flux[k]
-            img += transparency[i] * _gaussian(shape, star_xy[k, 0], star_xy[k, 1],
-                                               flux_k, sigma)
-        img += transparency[i] * _gaussian(shape, track[i, 0], track[i, 1],
-                                           tflux[i], sigma)
+            img += transparency[i] * _gaussian(shape, sx[k], sy[k], flux_k, sigma)
+        img += transparency[i] * _gaussian(shape, tx, ty, tflux[i], sigma)
         img += rng.normal(0, read_noise_adu, size=shape)
         img += rng.normal(0, np.sqrt(background / GAIN), size=shape)  # sky noise
 
-        header = wcs.to_header()
+        header = wcs_i.to_header()
         start = Time(jd_mid[i] - 0.5 * exptime / 86400.0, format="jd")
         header["DATE-OBS"] = start.isot
         header["EXPTIME"] = exptime
@@ -157,19 +193,18 @@ def make_night(
             path, overwrite=True)
         files.append(path)
 
-    sky = wcs.pixel_to_world(track[:, 0], track[:, 1])
-    target_radec = np.column_stack([sky.ra.deg, sky.dec.deg])
     var_radec = None
     if variable_star:
-        v = wcs.pixel_to_world(star_xy[0, 0], star_xy[0, 1])
-        var_radec = (float(v.ra.deg), float(v.dec.deg))
+        var_radec = (float(star_radec[0, 0]), float(star_radec[0, 1]))
 
     return SceneTruth(
-        files=files, jd_mid=jd_mid, wcs=wcs, shape=shape, exptime=exptime,
-        star_xy=star_xy, star_flux=star_flux, transparency=transparency,
-        target_xy=track, target_flux=tflux, target_radec=target_radec,
+        files=files, jd_mid=jd_mid, wcs=base_wcs, shape=shape, exptime=exptime,
+        star_xy=star_xy, star_radec=star_radec, star_flux=star_flux,
+        transparency=transparency,
+        target_xy=target_xy, target_flux=tflux, target_radec=target_radec,
         variable_index=0 if variable_star else None, variable_flux=vflux,
         variable_radec=var_radec, fwhm_px=fwhm_px, background=background,
+        field_drift_step=tuple(drift),
     )
 
 
@@ -182,3 +217,25 @@ def write_positions_file(truth: SceneTruth, path) -> None:
         "ra": truth.target_radec[:, 0],
         "dec": truth.target_radec[:, 1],
     }).write(path, format="ascii.ecsv", overwrite=True)
+
+
+def scene_catalog(truth: SceneTruth, zp: float = 25.0, band: str = "R",
+                  mag_err: float = 0.01, color: float = 0.44):
+    """A reference catalog of the injected stars with a known zero point.
+
+    ``mag = zp - 2.5 log10(base flux)``, so a perfect calibration recovers
+    ``truth.target_mag_abs(zp)`` for the target. The variable star is *in*
+    the catalog (as in real life) — the ZP sigma-clip has to handle it.
+    """
+    from astropy.table import Table
+
+    out = Table({
+        "ra": truth.star_radec[:, 0],
+        "dec": truth.star_radec[:, 1],
+        "mag": zp - 2.5 * np.log10(truth.star_flux),
+        "mag_err": np.full(len(truth.star_flux), mag_err),
+        "color": np.full(len(truth.star_flux), color),
+    })
+    out.meta["catalog"] = "SyntheticTruth"
+    out.meta["band"] = band
+    return out

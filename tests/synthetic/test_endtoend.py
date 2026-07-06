@@ -63,7 +63,7 @@ rescale_errors = false
 
 def read_curve(work, slug):
     lc = Table.read(work / f"lightcurves/{slug}.ecsv", format="ascii.ecsv")
-    good = np.array([("INVALID" not in f) and ("CONTAMINATED" not in f)
+    good = np.array([("INVALID" not in str(f)) and ("CONTAMINATED" not in str(f))
                      for f in lc["flags"]])
     return lc, good
 

@@ -50,6 +50,27 @@ def _ladder(config, fwhm):
     return np.linspace(rr.start, rr.stop, rr.n) * fwhm, False
 
 
+def ladder_px(config, fwhm):
+    """``(n_ap, n_time)`` pixel radii of the ladder actually measured —
+    shared by calibrate/lightcurve so their geometry matches step 3's."""
+    phot = config.photometry
+    if phot.fixed_aperture_px:
+        fixed = np.asarray(phot.fixed_aperture_px, dtype=float)
+        return np.repeat(fixed[:, None], len(fwhm), axis=1)
+    rr = phot.relative_radii
+    return np.linspace(rr.start, rr.stop, rr.n)[:, None] * np.asarray(fwhm)[None, :]
+
+
+def reference_aperture(config):
+    """Index of the representative aperture: nearest 1.5 FWHM (the middle
+    one when a fixed pixel ladder is forced)."""
+    phot = config.photometry
+    if phot.fixed_aperture_px:
+        return len(phot.fixed_aperture_px) // 2
+    rr = phot.relative_radii
+    return int(np.argmin(np.abs(np.linspace(rr.start, rr.stop, rr.n) - 1.5)))
+
+
 def _measure_one(args):
     """Worker: measure one frame (field sources + every target). Pure data in
     and out so it survives pickling into a process pool on Windows."""
@@ -71,6 +92,15 @@ def _measure_one(args):
         flux = np.empty((0, len(radii_px)))
         sky = np.empty(0)
         radec = np.empty((0, 2))
+
+    # the widest aperture must fit inside the frame: an edge-truncated star
+    # measures systematically faint and would bias any zero point (§4.4)
+    h, w = data.shape
+    edge_margin = float(np.max(radii_px)) + 2.0
+    near_edge = (
+        (coords[:, 0] < edge_margin) | (coords[:, 0] > w - 1 - edge_margin)
+        | (coords[:, 1] < edge_margin) | (coords[:, 1] > h - 1 - edge_margin)
+    ) if len(coords) else np.zeros(0, dtype=bool)
 
     near_target = np.zeros(len(coords), dtype=bool)
     n_pix = np.pi * radii_px ** 2
@@ -124,7 +154,7 @@ def _measure_one(args):
     return {
         "file": path, "xy": coords, "radec": radec, "peak": peaks,
         "flux": flux, "sky": sky, "near_target": near_target,
-        "radii_px": radii_px, "targets": target_rows,
+        "near_edge": near_edge, "radii_px": radii_px, "targets": target_rows,
     }
 
 
@@ -175,6 +205,7 @@ def run(ctx: Context) -> dict:
         arrays[f"f{i:05d}_flux"] = r["flux"]
         arrays[f"f{i:05d}_sky"] = r["sky"]
         arrays[f"f{i:05d}_near_target"] = r["near_target"]
+        arrays[f"f{i:05d}_near_edge"] = r["near_edge"]
         arrays[f"f{i:05d}_radii"] = r["radii_px"]
     np.savez_compressed(ctx.store.prepare("phot/sources.npz"), **arrays)
 

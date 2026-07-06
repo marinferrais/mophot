@@ -4,15 +4,17 @@ Moving-object photometry: a step-based, resumable, fully logged lightcurve
 pipeline for asteroids, comets and (as a by-product) fixed targets. Successor
 of `phot_diff`; the full design is in [DESIGN.md](DESIGN.md).
 
-**Status: Phase 3** (DESIGN.md §17). Steps 1–3 (ingest, track, photometry)
-are real and multi-target — several objects per night: the configured
-asteroid(s), plus fixed targets such as variable stars — and the `broeg`
-method runs end-to-end, validated by a synthetic injected-target regression
-test. The science libraries are ported from `phot_diff` with unit tests
-(registry, noise model, capsule apertures, ZP fits, catalogs, cached
-Horizons ephemeris). Phase 4 brings the full method matrix
-(broeg_zp / zeropoint / selfcal) and exports; Phase 5 plots, video and the
-SkyBoT / AAVSO-VSX bonus targets.
+**Status: Phase 4** (DESIGN.md §17). The pipeline is scientifically
+complete for a single night: multi-target (several objects per run), the
+full §5 method matrix — `broeg`, `broeg_zp`, `zeropoint`, `selfcal` — on
+both tracked and drifting (non-sidereal) fields, catalog calibration with
+colour term / robust ZP / solar-colour selection and on-disk query caches,
+per-target control-star QC, the full per-point flag set (string + bitmask),
+and per-target exports (`.rst` for phot_lightcurves, ALCDEF v2, `.npz`).
+Everything is validated against synthetic injected truth (absolute recovery
+on a known-zero-point catalog, drifting-field detect/chained modes).
+Phase 5 brings plots, the diagnostic video, and the SkyBoT / AAVSO-VSX
+bonus targets.
 
 ## Installation
 

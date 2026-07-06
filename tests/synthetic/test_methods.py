@@ -1,0 +1,175 @@
+"""The §5 method matrix on a tracked field, against injected truth.
+
+Steps 1-3 run once (broeg); each catalog method re-runs from `calibrate`
+with the reference catalog stubbed to the scene's own star truth (known
+zero point 25.0), so absolute recovery is asserted offline.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+from astropy.table import Table
+
+import mophot.steps.calibrate as calibrate_step
+from mophot.cli import main
+from scene import make_night, scene_catalog, write_positions_file
+
+ZP_TRUE = 25.0
+
+
+@pytest.fixture(scope="module")
+def night(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("methods")
+    data = tmp / "data"
+    truth = make_night(
+        data, n_frames=12, n_stars=11, seed=11,
+        target_amp=0.12, target_period_frames=5.0,
+        variable_star=True, variable_amp=0.10,
+        transparency_amp=0.06,
+    )
+    write_positions_file(truth, data / "positions.ecsv")
+    config = tmp / "night.toml"
+    config.write_text(
+        f"""
+[paths]
+files = '{(data / "synt_*.fits").as_posix()}'
+work_dir = "work"
+
+[target]
+id = "1997 NC1"
+positions = '{(data / "positions.ecsv").as_posix()}'
+
+[photometry]
+relative_radii = {{ start = 0.8, stop = 4.0, n = 10 }}
+
+[calibrate]
+method = "broeg"
+
+[lightcurve]
+rescale_errors = false
+""",
+        encoding="utf-8",
+    )
+    assert main(["run", str(config)]) == 0        # steps 1-3 + broeg
+    return config, tmp / "work", truth
+
+
+def run_method(config, method, monkeypatch, truth):
+    monkeypatch.setattr(calibrate_step, "_fetch_catalog",
+                        lambda ctx, per_frame, band: scene_catalog(truth, ZP_TRUE))
+    assert main(["run", str(config), "--set", f"calibrate.method={method}",
+                 "--from", "calibrate"]) == 0
+
+
+def read_curve(work, slug="1997_NC1"):
+    lc = Table.read(work / f"lightcurves/{slug}.ecsv", format="ascii.ecsv")
+    good = np.asarray(lc["flag_bits"], dtype=int) & 3 == 0   # INVALID|CONTAMINATED
+    return lc, good
+
+
+def test_zeropoint_recovers_absolute_magnitudes(night, monkeypatch):
+    config, work, truth = night
+    run_method(config, "zeropoint", monkeypatch, truth)
+    lc, good = read_curve(work)
+    assert lc.meta["method"] == "zeropoint"
+    assert lc.meta["calibrated"] is True
+
+    recovered = np.asarray(lc["mag"], dtype=float)[good]
+    injected = truth.target_mag_abs(ZP_TRUE)[good]
+    assert recovered == pytest.approx(injected, abs=0.05)
+    assert float(np.std(recovered - injected)) < 0.02
+    # per-frame ZPs are real and small-errored
+    zp_err = np.asarray(lc["zp_err"], dtype=float)[good]
+    assert np.isfinite(zp_err).all()
+    assert np.nanmedian(zp_err) < 0.05
+    # the catalog control star closes the loop on the catalog system
+    assert lc.meta["control_kind"] == "catalog"
+    assert abs(lc.meta["control_residual_mmag"]) < 30
+    assert lc.meta["control_rms_mmag"] < 40
+
+
+def test_broeg_zp_anchors_the_differential_curve(night, monkeypatch):
+    config, work, truth = night
+    run_method(config, "broeg_zp", monkeypatch, truth)
+    lc, good = read_curve(work)
+    assert lc.meta["method"].startswith("broeg_zp")
+    assert lc.meta["calibrated"] is True
+
+    recovered = np.asarray(lc["mag"], dtype=float)[good]
+    injected = truth.target_mag_abs(ZP_TRUE)[good]
+    # absolute level from the single anchor, shape from the Broeg curve
+    assert float(np.median(recovered - injected)) == pytest.approx(0.0, abs=0.03)
+    assert float(np.std(recovered - injected)) < 0.02
+    err_abs = np.asarray(lc["err_abs"], dtype=float)[good]
+    assert np.isfinite(err_abs).all()
+    assert "zp_single" in lc.meta
+    assert lc.meta["zp_single"] == pytest.approx(
+        float(np.median(injected - (recovered - lc.meta["zp_single"]))), abs=0.05)
+
+
+def test_selfcal_recovers_the_relative_curve(night, monkeypatch):
+    config, work, truth = night
+    run_method(config, "selfcal", monkeypatch, truth)
+    lc, good = read_curve(work)
+    assert lc.meta["method"] == "selfcal/ubercal"
+    assert lc.meta["calibrated"] is False
+
+    recovered = np.asarray(lc["mag"], dtype=float)[good]
+    injected = truth.target_mag_rel()[good]
+    recovered -= np.median(recovered)
+    injected -= np.median(injected)
+    assert float(np.std(recovered - injected)) < 0.02
+    # relative reduction: err_abs stays empty (§13)
+    assert not np.isfinite(np.asarray(lc["err_abs"], dtype=float)).any()
+    assert lc.meta["control_kind"] == "relative"
+    assert lc.meta["control_rms_mmag"] < 40
+
+
+def test_broeg_control_star_and_flags(night):
+    config, work, truth = night
+    # re-run broeg to leave the work dir in the broeg state
+    assert main(["run", str(config), "--set", "calibrate.method=broeg",
+                 "--from", "calibrate"]) == 0
+    lc, good = read_curve(work)
+    assert lc.meta["control_kind"] == "relative"
+    assert lc.meta["control_rms_mmag"] < 40
+
+    ctrl = Table.read(work / "lightcurves/1997_NC1.control.ecsv",
+                      format="ascii.ecsv")
+    assert len(ctrl) >= 10
+    assert ctrl.meta["rms"] < 0.04
+
+    manifest = json.loads((work / "manifest.json").read_text())
+    assert "1997_NC1" in manifest["control"]
+
+    flags = [str(f) for f in lc["flags"]]      # masked ("" in ECSV) -> "--"
+    bits = np.asarray(lc["flag_bits"], dtype=int)
+    empty = [f in ("", "--") for f in flags]
+    assert all(e or ";" in f or f.isupper() for f, e in zip(flags, empty))
+    assert (bits[np.array(empty)] == 0).all()
+
+
+def test_exports_are_written_and_parse(night):
+    config, work, truth = night
+    lc, good = read_curve(work)
+
+    rst = Table.read(work / "lightcurves/1997_NC1.rst", format="ascii.rst")
+    assert list(rst.colnames) == ["targetname", "epoch", "mag", "err_abs",
+                                  "err_pho", "filter", "band", "texp",
+                                  "observatory"]
+    assert len(rst) == int(good.sum())
+    assert set(rst["observatory"]) == {"I40"}
+
+    alcdef = (work / "lightcurves/1997_NC1_alcdef.txt").read_text()
+    assert alcdef.startswith("STARTMETADATA")
+    assert "ENDDATA" in alcdef
+    assert alcdef.count("DATA=") == int(good.sum())
+    assert "DIFFERMAGS=TRUE" in alcdef          # broeg is relative
+
+    with np.load(work / "lightcurves/1997_NC1.npz") as npz:
+        assert npz["time"].shape == (12,)
+        assert npz["binned_time"].size >= 1
+        assert int(npz["best_aperture"]) >= 0

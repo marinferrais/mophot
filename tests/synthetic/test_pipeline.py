@@ -21,7 +21,12 @@ PRODUCTS = (
     "calib/comps.ecsv",
     "calib/catalog.ecsv",
     "calib/matrix.npz",
+    "calib/control.ecsv",
     "lightcurves/1997_NC1.ecsv",
+    "lightcurves/1997_NC1.control.ecsv",
+    "lightcurves/1997_NC1.rst",
+    "lightcurves/1997_NC1_alcdef.txt",
+    "lightcurves/1997_NC1.npz",
     "report/summary.txt",
 )
 
@@ -122,11 +127,11 @@ def test_failed_step_recorded(toy_night, work_dir):
     assert "no files match" in manifest["steps"]["ingest"]["error"]
 
 
-def test_unimplemented_method_fails_loudly(toy_night, work_dir):
-    assert main(["run", str(toy_night), "--set", "calibrate.method=selfcal"]) == 1
+def test_unknown_method_fails_loudly(toy_night, work_dir):
+    assert main(["run", str(toy_night), "--set", "calibrate.method=aij"]) == 1
     manifest = read_manifest(work_dir)
     assert manifest["steps"]["calibrate"]["status"] == "failed"
-    assert "Phase 4" in manifest["steps"]["calibrate"]["error"]
+    assert "unknown calibrate method" in manifest["steps"]["calibrate"]["error"]
 
 
 def test_status_command(toy_night, work_dir, capsys):

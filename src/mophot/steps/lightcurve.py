@@ -1,76 +1,108 @@
 """Step 5 — lightcurve: combine target photometry x calibration, per target.
 
-Phase 3 implements the `broeg` assembly (DESIGN.md §4.5): for every target,
-the persisted comp matrix + the target's aperture ladder go through Eloy's
-Broeg weighting; the best aperture is picked by differential scatter; the
-noise model predicts per-point errors (optionally rescaled to the observed
-scatter, red-noise beta recorded). Writes ``lightcurves/<slug>.ecsv``.
-
-Phase 4 adds the full method matrix, the optimal-aperture floor, the flag
-bitmask beyond the basics, and the ``.rst`` / ALCDEF / ``.npz`` exports.
+DESIGN.md §4.5: the persisted comp matrix / zero points and each target's
+aperture ladder go through the §5 solver matrix (``solvers/``); errors come
+from the noise model (empirical rescale for the relative part, red-noise
+beta recorded); every point carries the full flag set (string + bitmask);
+the products of record ``lightcurves/<slug>.ecsv`` are written next to
+their exports (``.rst`` for phot_lightcurves, ALCDEF, ``.npz``) and the
+control-star QC curve.
 """
 
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 from astropy.table import Table
-from eloy import flux as eloy_flux
 
 from ..config import config_hash, target_slug
+from ..exports import binned_curve, write_alcdef, write_npz, write_rst
 from ..logs import logger
-from ..noise import (NoiseParams, differential_error_budget,
-                     point_to_point_scatter, red_noise_beta, scintillation_rms)
+from ..noise import (NoiseParams, point_to_point_scatter, red_noise_beta,
+                     scintillation_rms)
+from ..solvers import broeg as broeg_solver
+from ..solvers import selfcal as selfcal_solver
+from ..solvers import zp as zp_solver
+from ..solvers.base import Bundle
 from .base import Context, StepError
+from .photometry import ladder_px
 
 NAME = "lightcurve"
 NEEDS = ("photometry", "calibrate")
-SECTIONS = ("lightcurve",)
+SECTIONS = ("lightcurve", "metadata")
 
 log = logger.getChild(NAME)
 
 RED_NOISE_WINDOW_D = 0.05     # detrend window for the Pont beta (days)
 
+FLAG_BITS = {
+    "INVALID": 1, "CONTAMINATED": 2, "LOW_SNR": 4, "HIGH_AIRMASS": 8,
+    "BAD_FWHM": 16, "POOR_ZP": 32, "TRAILED": 64, "REFINED_CENTROID": 128,
+}
+
+_SOLVERS = {
+    "broeg": broeg_solver.solve,
+    "broeg_zp": zp_solver.solve_broeg_zp,
+    "zeropoint": zp_solver.solve_zeropoint,
+    "selfcal": selfcal_solver.solve,
+}
+
 
 def PRODUCTS(config):
-    """One product of record per configured target (callable per §4.2)."""
-    return tuple(f"lightcurves/{target_slug(t.id)}.ecsv" for t in config.targets)
+    """Products of record + exports + control QC, per configured target."""
+    out = []
+    for t in config.targets:
+        slug = target_slug(t.id)
+        out += [f"lightcurves/{slug}.ecsv", f"lightcurves/{slug}.control.ecsv",
+                f"lightcurves/{slug}.rst", f"lightcurves/{slug}_alcdef.txt",
+                f"lightcurves/{slug}.npz"]
+    return tuple(out)
 
 
 def run(ctx: Context) -> dict:
     method = ctx.config.calibrate.method
-    if method != "broeg":
-        raise StepError(
-            f"lightcurve assembly for {method!r} arrives with the Phase 4 "
-            "method matrix; Phase 3 supports --set calibrate.method=broeg")
+    if method not in _SOLVERS:
+        raise StepError(f"unknown calibrate method {method!r}")
 
     frames = ctx.store.read_table("frames.ecsv")
     frames = frames[~np.asarray(frames["rejected"])]
     targets_table = ctx.store.read_table("phot/targets.ecsv")
+    control_table = ctx.store.read_table("calib/control.ecsv")
     manifest = ctx.store.load_manifest()
     params = NoiseParams(**{k: v for k, v in
                             manifest.get("instrument", {}).items()
                             if k != "observatory"})
+    control_meta = manifest.get("control", {})
+    catalog_name = (manifest.get("steps", {}).get("calibrate", {})
+                    .get("metrics", {}).get("catalog", ""))
 
     with np.load(ctx.store.path("calib/matrix.npz")) as npz:
-        comp_flux = npz["comp_flux"]          # (n_ap, n_comp, n_time)
-        comp_sky = npz["comp_sky"]            # (n_comp, n_time)
+        comp_flux = npz["comp_flux"]
+        comp_sky = npz["comp_sky"]
+        zp_cube = npz["zp"]
+        zp_err_cube = npz["zp_err"]
+        color_coeff = npz["color_coeff"]
+        target_color = float(npz["target_color"])
+        ref_ap = int(npz["ref_ap"])
         files = list(npz["files"])
         jd = npz["jd"]
+        matrix_method = str(npz["method"])
+    if matrix_method != method:
+        raise StepError(f"calib/matrix.npz was built for {matrix_method!r}; "
+                        "rerun calibrate")
     n_ap, n_comp, n_time = comp_flux.shape
     order = {f: i for i, f in enumerate(files)}
 
     fwhm = np.asarray(frames["fwhm_px"], dtype=float)
     airmass = np.asarray(frames["airmass"], dtype=float)
     exptime = np.asarray(frames["exptime"], dtype=float)
-    radii_px = _ladder_px(ctx, fwhm)                     # (n_ap, n_time)
+    radii_px = ladder_px(ctx.config, fwhm)
     scint = scintillation_rms(params.diameter_cm, airmass,
                               params.elevation_m, exptime)
 
-    cfg_hash = config_hash(ctx.config, SECTIONS)
     cfg = ctx.config.lightcurve
-    metrics: dict = {"n_targets": len(ctx.config.targets)}
+    cfg_hash = config_hash(ctx.config, SECTIONS)
+    med_fwhm = float(np.nanmedian(fwhm))
+    metrics: dict = {"n_targets": len(ctx.config.targets), "method": method}
 
     for t in ctx.config.targets:
         slug = target_slug(t.id)
@@ -88,112 +120,154 @@ def run(ctx: Context) -> dict:
         valid[idx] = np.asarray(rows["valid"], dtype=bool)
         contaminated = np.zeros(n_time, dtype=bool)
         contaminated[idx] = np.asarray(rows["contaminated"], dtype=bool)
+        trailed = np.zeros(n_time, dtype=bool)
+        trailed[idx] = np.asarray(rows["aperture_kind"]) == "capsule"
+        refined = np.zeros(n_time, dtype=bool)
+        refined[idx] = np.asarray(rows["refined"], dtype=bool)
         sky_t = np.full(n_time, np.nan)
         sky_t[idx] = np.asarray(rows["sky"], dtype=float)
 
-        # neutralise unusable frames before the solve (auto_diff cannot take
-        # NaNs); blanked out again right after
-        solve_flux = tgt_flux.copy()
-        bad = ~valid | ~np.isfinite(tgt_flux[n_ap // 2]) | (tgt_flux[n_ap // 2] <= 0)
-        for a in range(n_ap):
-            fill = np.nanmedian(np.where(bad, np.nan, solve_flux[a]))
-            solve_flux[a, bad] = fill if np.isfinite(fill) else 1.0
+        control = dict(control_meta.get(slug, {})) or None
+        if control is not None:
+            crows = control_table[control_table["target"] == slug]
+            series = np.full(n_time, np.nan)
+            cidx = np.array([order[f] for f in crows["file"]], dtype=int)
+            series[cidx] = np.asarray(crows["m_inst"], dtype=float)
+            control["m_inst"] = series
 
-        full = np.concatenate([comp_flux, solve_flux[:, None, :]], axis=1)
-        with warnings.catch_warnings():
-            # eloy's weighting emits benign all-NaN-slice RuntimeWarnings
-            warnings.simplefilter("ignore", RuntimeWarning)
-            diffs, weights = eloy_flux.auto_diff(full, n_comp)
-            best = int(eloy_flux.optimal_flux(diffs[:, n_comp], method="stddiff"))
+        bundle = Bundle(
+            jd=jd, fwhm=fwhm, airmass=airmass, exptime=exptime,
+            radii_px=radii_px, ref_ap=ref_ap,
+            comp_flux=comp_flux, comp_sky=comp_sky,
+            tgt_flux=tgt_flux, tgt_err=tgt_err, tgt_sky=sky_t,
+            valid=valid, contaminated=contaminated,
+            zp=zp_cube, zp_err=zp_err_cube, color_coeff=color_coeff,
+            target_color=target_color, scint=scint, params=params,
+            min_aperture_px=cfg.min_aperture_px, control=control,
+        )
+        curve = _SOLVERS[method](bundle)
+        clean = np.isfinite(curve.mag) & ~contaminated & valid
 
-        lc_flux = diffs[best, n_comp].astype(float).copy()
-        lc_flux[bad] = np.nan
-        with np.errstate(divide="ignore", invalid="ignore"):
-            mag = -2.5 * np.log10(lc_flux)
-        clean = np.isfinite(mag) & ~contaminated
-        mag -= np.nanmedian(mag[clean]) if clean.any() else 0.0
-
-        # a-priori errors at the chosen aperture, optionally rescaled (§13)
-        n_pix = np.pi * radii_px[best] ** 2
-        r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
-        n_ann = np.maximum(np.pi * ((8.0 * fwhm) ** 2 - r_in ** 2), 1.0)
-        w = np.asarray(weights[best][:n_comp], dtype=float)
-        rel, _terms = differential_error_budget(
-            tgt_flux[best], sky_t, comp_flux[best], comp_sky, w,
-            n_pix, n_ann, scint, params)
-        # NOTE: like phot_diff, the rescale reads consecutive differences, so
-        # signal much faster than the cadence would leak in; Phase 4 can
-        # detrend first (as red_noise_beta already does) if that ever bites.
-        pp = point_to_point_scatter(mag[clean])
-        pred = float(np.nanmedian(1.0857 * rel[clean])) if clean.any() else np.nan
-        ratio = pp / pred if (np.isfinite(pp) and pred and np.isfinite(pred)) else np.nan
+        # empirical rescale of the photometric error (§13; relative part only)
+        # NOTE: reads consecutive differences — signal far faster than the
+        # cadence would leak in (detrend first if that ever bites)
         rescaled = False
-        if cfg.rescale_errors and np.isfinite(ratio) and ratio > 0:
-            rel = rel * ratio
+        pp = point_to_point_scatter(curve.mag[clean])
+        pred = (float(np.nanmedian(curve.err_pho[clean]))
+                if clean.any() else np.nan)
+        ratio = pp / pred if (np.isfinite(pp) and pred and np.isfinite(pred)) \
+            else np.nan
+        if (cfg.rescale_errors and curve.rescalable
+                and np.isfinite(ratio) and ratio > 0):
+            curve.err_pho = curve.err_pho * ratio
             rescaled = True
-        err_pho = 1.0857 * rel
-        err_pho[~np.isfinite(mag)] = np.nan
 
         beta, sigma_red = 1.0, 0.0
         if cfg.red_noise:
-            beta, sigma_red = red_noise_beta(jd, lc_flux, clean, cfg.bin_size,
-                                             RED_NOISE_WINDOW_D)
-
-        flags = []
-        max_x = ctx.config.ingest.max_airmass
-        max_f = ctx.config.ingest.max_fwhm_factor
-        med_fwhm = float(np.nanmedian(fwhm))
-        for i in range(n_time):
-            f = []
-            if contaminated[i]:
-                f.append("CONTAMINATED")
-            if not valid[i]:
-                f.append("INVALID")
-            if max_x and airmass[i] > max_x:
-                f.append("HIGH_AIRMASS")
-            if max_f and fwhm[i] > max_f * med_fwhm:
-                f.append("BAD_FWHM")
-            flags.append(";".join(f))
+            beta, sigma_red = red_noise_beta(jd, curve.flux_rel, clean,
+                                             cfg.bin_size, RED_NOISE_WINDOW_D)
 
         with np.errstate(divide="ignore", invalid="ignore"):
-            snr = 1.0 / rel
+            snr = 1.0857 / curve.err_pho
+        flags, flag_bits = [], np.zeros(n_time, dtype=int)
+        for i in range(n_time):
+            f = []
+            if not valid[i]:
+                f.append("INVALID")
+            if contaminated[i]:
+                f.append("CONTAMINATED")
+            if np.isfinite(snr[i]) and snr[i] < cfg.snr_min:
+                f.append("LOW_SNR")
+            if ctx.config.ingest.max_airmass and \
+                    airmass[i] > ctx.config.ingest.max_airmass:
+                f.append("HIGH_AIRMASS")
+            if ctx.config.ingest.max_fwhm_factor and \
+                    fwhm[i] > ctx.config.ingest.max_fwhm_factor * med_fwhm:
+                f.append("BAD_FWHM")
+            if curve.calibrated and np.isfinite(curve.zp_err_used[i]) and \
+                    curve.zp_err_used[i] > cfg.max_zp_err:
+                f.append("POOR_ZP")
+            if trailed[i]:
+                f.append("TRAILED")
+            if refined[i]:
+                f.append("REFINED_CENTROID")
+            flags.append(";".join(f))
+            flag_bits[i] = sum(FLAG_BITS[name] for name in f)
+
         lc = Table({
-            "epoch_jd": jd, "mag": mag, "err_pho": err_pho,
-            "err_abs": np.full(n_time, np.nan),     # relative method (§13)
-            "flux_rel": lc_flux, "snr": snr,
-            "zp": np.full(n_time, np.nan), "zp_err": np.full(n_time, np.nan),
+            "epoch_jd": jd, "mag": curve.mag, "err_pho": curve.err_pho,
+            "err_abs": curve.err_abs, "flux_rel": curve.flux_rel, "snr": snr,
+            "zp": curve.zp_used, "zp_err": curve.zp_err_used,
             "airmass": airmass, "fwhm": fwhm, "exptime": exptime,
             "filter": frames["filter"], "band": frames["band"],
-            "flags": flags,
-            "aperture_px": radii_px[best],
-            "aperture_fwhm": radii_px[best] / fwhm,
+            "flags": flags, "flag_bits": flag_bits,
+            "aperture_px": radii_px[curve.best_ap],
+            "aperture_fwhm": radii_px[curve.best_ap] / fwhm,
         })
         scatter_mmag = round(pp * 1000.0, 2) if np.isfinite(pp) else None
         lc.meta.update({
             "target": t.id, "slug": slug, "origin": "config",
             "observatory": manifest.get("observatory", ""),
-            "method": f"{method}/stddiff", "band": str(frames["band"][0]),
-            "best_aperture": best, "n_comps": n_comp,
+            "method": curve.method, "calibrated": curve.calibrated,
+            "catalog": catalog_name, "band": str(frames["band"][0]),
+            "best_aperture": curve.best_ap,
+            "n_comps": int(curve.extras.get("n_comps", n_comp)),
             "scatter_mmag": scatter_mmag, "rescaled": rescaled,
             "beta": round(float(beta), 3), "sigma_red": float(sigma_red),
         })
+        if "zp_single" in curve.extras:
+            lc.meta["zp_single"] = round(float(curve.extras["zp_single"]), 4)
+            lc.meta["zp_single_err"] = round(
+                float(curve.extras["zp_single_err"]), 4)
+        if curve.control is not None:
+            lc.meta["control_rms_mmag"] = round(curve.control["rms"] * 1000, 2)
+            lc.meta["control_residual_mmag"] = round(
+                curve.control["residual_median"] * 1000, 2)
+            lc.meta["control_kind"] = curve.control["kind"]
         ctx.store.write_table(
             lc, f"lightcurves/{slug}.ecsv", step=NAME, config_hash=cfg_hash,
-            inputs=["phot/targets.ecsv", "calib/matrix.npz"])
-        log.info("%s: %d points, scatter %.1f mmag, aperture %.1f px, beta %.2f",
-                 slug, int(clean.sum()), (pp or np.nan) * 1000.0,
-                 float(np.nanmedian(radii_px[best])), beta)
+            inputs=["phot/targets.ecsv", "calib/matrix.npz",
+                    "calib/control.ecsv"])
+
+        # control-star QC curve (§4.4), for the report step and the human
+        if curve.control is not None:
+            ctrl = Table({
+                "epoch_jd": jd[curve.control["used"]],
+                "mag": curve.control["mag"][curve.control["used"]],
+            })
+            ctrl.meta.update({
+                "target": slug, "kind": curve.control["kind"],
+                "reference_mag": curve.control["ref"],
+                "residual_median": curve.control["residual_median"],
+                "rms": curve.control["rms"], "n_used": curve.control["n_used"],
+                "ra": curve.control["ra"], "dec": curve.control["dec"],
+            })
+        else:
+            ctrl = Table(names=("epoch_jd", "mag"), dtype=(float, float))
+            ctrl.meta["target"] = slug
+        ctx.store.write_table(
+            ctrl, f"lightcurves/{slug}.control.ecsv", step=NAME,
+            config_hash=cfg_hash, inputs=["calib/control.ecsv"])
+
+        # exports next to the product of record (§4.5)
+        good = clean.copy()
+        binned = binned_curve(jd, curve.mag, curve.err_pho, good,
+                              cfg.bin_size, beta)
+        write_rst(ctx.store.prepare(f"lightcurves/{slug}.rst"), lc)
+        write_alcdef(ctx.store.prepare(f"lightcurves/{slug}_alcdef.txt"),
+                     lc, ctx.config.metadata)
+        write_npz(ctx.store.prepare(f"lightcurves/{slug}.npz"), lc, binned)
+
+        log.info("%s [%s]: %d points, scatter %.1f mmag, aperture %.1f px, "
+                 "beta %.2f%s", slug, curve.method, int(clean.sum()),
+                 (pp if np.isfinite(pp) else np.nan) * 1000.0,
+                 float(np.nanmedian(radii_px[curve.best_ap])), beta,
+                 (f", control rms {curve.control['rms'] * 1000:.1f} mmag"
+                  if curve.control else ""))
         metrics[f"{slug}_scatter_mmag"] = scatter_mmag
         metrics[f"{slug}_n_points"] = int(clean.sum())
+        if curve.control is not None:
+            metrics[f"{slug}_control_rms_mmag"] = round(
+                curve.control["rms"] * 1000, 2)
 
     return metrics
-
-
-def _ladder_px(ctx, fwhm):
-    """(n_ap, n_time) pixel radii of the ladder actually measured."""
-    phot = ctx.config.photometry
-    if phot.fixed_aperture_px:
-        fixed = np.asarray(phot.fixed_aperture_px, dtype=float)
-        return np.repeat(fixed[:, None], len(fwhm), axis=1)
-    rr = phot.relative_radii
-    return np.linspace(rr.start, rr.stop, rr.n)[:, None] * fwhm[None, :]

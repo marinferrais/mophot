@@ -104,10 +104,15 @@ class Store:
         self.save_manifest(manifest)
 
     def update_header(self, *, target: str, observatory: str) -> None:
+        """Refresh the manifest header. Empty values never clobber what a
+        step already resolved (e.g. the observatory from the headers when
+        the config carries no override and ingest is skipped as fresh)."""
         manifest = self.load_manifest()
         manifest["pipeline"] = f"mophot {__version__}"
-        manifest["target"] = target
-        manifest["observatory"] = observatory
+        if target or "target" not in manifest:
+            manifest["target"] = target
+        if observatory or "observatory" not in manifest:
+            manifest["observatory"] = observatory
         self.save_manifest(manifest)
 
     def set_manifest_key(self, key: str, value) -> None:
