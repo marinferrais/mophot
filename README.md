@@ -9,6 +9,24 @@ end-to-end — work directory, per-step ECSV products, `manifest.json` with
 config-hash staleness, run log — but write placeholder tables only. The
 science lands in Phases 2–5.
 
+## Installation
+
+Requires Python ≥ 3.11.
+
+```
+pip install git+https://github.com/marinferrais/mophot.git
+```
+
+or, from a clone (editable, for development):
+
+```
+git clone https://github.com/marinferrais/mophot.git
+cd mophot
+pip install -e ".[test]"        # or: uv venv && uv pip install -e ".[test]"
+```
+
+Either way the `mophot` command ends up on your PATH.
+
 ## Usage
 
 ```
