@@ -102,10 +102,22 @@ def run(ctx: Context) -> dict:
     cfg = ctx.config.lightcurve
     cfg_hash = config_hash(ctx.config, SECTIONS)
     med_fwhm = float(np.nanmedian(fwhm))
-    metrics: dict = {"n_targets": len(ctx.config.targets), "method": method}
 
-    for t in ctx.config.targets:
-        slug = target_slug(t.id)
+    # every tracked target, discovered bonus objects included; the manifest
+    # map carries {slug: {origin, id}} from the track step
+    targets_map = {}
+    for slug, info in manifest.get("targets", {}).items():
+        if isinstance(info, dict):
+            targets_map[slug] = (info.get("origin", "config"),
+                                 info.get("id", slug))
+        else:
+            targets_map[slug] = (str(info), slug)
+    if not targets_map:
+        targets_map = {target_slug(t.id): ("config", t.id)
+                       for t in ctx.config.targets}
+    metrics: dict = {"n_targets": len(targets_map), "method": method}
+
+    for slug, (origin, target_id) in targets_map.items():
         rows = targets_table[targets_table["target"] == slug]
         if len(rows) == 0:
             raise StepError(f"no photometry rows for target {slug!r}")
@@ -206,7 +218,7 @@ def run(ctx: Context) -> dict:
         })
         scatter_mmag = round(pp * 1000.0, 2) if np.isfinite(pp) else None
         lc.meta.update({
-            "target": t.id, "slug": slug, "origin": "config",
+            "target": target_id, "slug": slug, "origin": origin,
             "observatory": manifest.get("observatory", ""),
             "method": curve.method, "calibrated": curve.calibrated,
             "catalog": catalog_name, "band": str(frames["band"][0]),
@@ -249,14 +261,16 @@ def run(ctx: Context) -> dict:
             ctrl, f"lightcurves/{slug}.control.ecsv", step=NAME,
             config_hash=cfg_hash, inputs=["calib/control.ecsv"])
 
-        # exports next to the product of record (§4.5)
-        good = clean.copy()
-        binned = binned_curve(jd, curve.mag, curve.err_pho, good,
-                              cfg.bin_size, beta)
-        write_rst(ctx.store.prepare(f"lightcurves/{slug}.rst"), lc)
-        write_alcdef(ctx.store.prepare(f"lightcurves/{slug}_alcdef.txt"),
-                     lc, ctx.config.metadata)
-        write_npz(ctx.store.prepare(f"lightcurves/{slug}.npz"), lc, binned)
+        # exports next to the product of record (§4.5) — on for configured
+        # targets, off for discovered bonus objects (their .ecsv suffices)
+        if origin == "config":
+            good = clean.copy()
+            binned = binned_curve(jd, curve.mag, curve.err_pho, good,
+                                  cfg.bin_size, beta)
+            write_rst(ctx.store.prepare(f"lightcurves/{slug}.rst"), lc)
+            write_alcdef(ctx.store.prepare(f"lightcurves/{slug}_alcdef.txt"),
+                         lc, ctx.config.metadata)
+            write_npz(ctx.store.prepare(f"lightcurves/{slug}.npz"), lc, binned)
 
         log.info("%s [%s]: %d points, scatter %.1f mmag, aperture %.1f px, "
                  "beta %.2f%s", slug, curve.method, int(clean.sum()),

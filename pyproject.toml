@@ -15,6 +15,7 @@ dependencies = [
     "astroquery>=0.4.7",
     "scipy>=1.11",
     "eloy>=0.0.11b0",
+    "matplotlib>=3.7",
 ]
 
 [project.optional-dependencies]

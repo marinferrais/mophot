@@ -17,8 +17,9 @@ from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
 
-from ..config import config_hash, target_slug
-from ..ephemeris import query_ephemeris, refine_centroid
+from ..config import TargetConfig, config_hash, target_slug
+from ..ephemeris import (query_ephemeris, refine_centroid, skybot_movers,
+                         vsx_variables)
 from ..logs import logger
 from ..phot.apertures import trail_endpoints
 from .base import Context, StepError
@@ -102,6 +103,76 @@ def _provider_arrays(target, designation, observatory, jds, ctx):
                 v=v, alpha=col("alpha"), r=col("r"), delta=col("delta"))
 
 
+def _discover_bonus_targets(ctx, frames, jds, observatory, existing):
+    """SkyBoT known movers and/or AAVSO VSX variables in the field (§4.2).
+
+    Each discovered mover gets a proper Horizons track; each variable star a
+    fixed track. Objects duplicating a configured target (same slug, or
+    within ``DEDUPE_ARCSEC`` of its track) are skipped. Queries are cached
+    under ``calib/cache`` like everything else.
+    """
+    DEDUPE_ARCSEC = 5.0
+    cfg = ctx.config.track
+    cache = ctx.store.path("calib/cache")
+
+    # field centre + radius from the first usable frame's WCS
+    header = sanitize_wcs_header(fits.getheader(frames["file"][0]))
+    wcs = WCS(header)
+    nx = int(header.get("NAXIS1", 0))
+    ny = int(header.get("NAXIS2", 0))
+    center_sky = wcs.pixel_to_world(nx / 2.0, ny / 2.0)
+    corner = wcs.pixel_to_world(0.0, 0.0)
+    radius_deg = float(center_sky.separation(corner).deg) * 1.2
+    center = (float(center_sky.ra.deg), float(center_sky.dec.deg))
+    epoch = float(np.median(jds))
+
+    taken = {slug for slug, *_ in existing}
+
+    def duplicates_existing(ra, dec):
+        for _slug, _origin, _t, _des, tr in existing:
+            d = np.hypot(np.cos(np.radians(dec)) * (tr["ra"] - ra) * 3600.0,
+                         (tr["dec"] - dec) * 3600.0)
+            if np.nanmin(d) < DEDUPE_ARCSEC:
+                return True
+        return False
+
+    found = []
+    if cfg.skybot:
+        movers = skybot_movers(center, radius_deg, epoch, observatory,
+                               maglimit=cfg.skybot_maglimit, cache_dir=cache)
+        log.info("skybot: %d known mover(s) in the field (V <= %.1f)",
+                 len(movers), cfg.skybot_maglimit)
+        for row in movers:
+            name = str(row["name"])
+            slug = target_slug(name)
+            if slug in taken or duplicates_existing(float(row["ra"]),
+                                                    float(row["dec"])):
+                continue
+            t = TargetConfig(id=name)                       # horizons provider
+            tracks = _provider_arrays(t, name, observatory, jds, ctx)
+            found.append((slug, "skybot", t, name, tracks))
+            taken.add(slug)
+            log.info("bonus target %s (skybot, V=%.1f)", slug, row["mag"])
+    if cfg.vsx:
+        variables = vsx_variables(center, radius_deg,
+                                  maglimit=cfg.vsx_maglimit, cache_dir=cache)
+        log.info("vsx: %d known variable(s) in the field (max <= %.1f)",
+                 len(variables), cfg.vsx_maglimit)
+        for row in variables:
+            name = str(row["name"])
+            slug = target_slug(name)
+            if slug in taken or duplicates_existing(float(row["ra"]),
+                                                    float(row["dec"])):
+                continue
+            t = TargetConfig(id=name, ra=float(row["ra"]),
+                             dec=float(row["dec"]))         # fixed provider
+            tracks = _provider_arrays(t, name, observatory, jds, ctx)
+            found.append((slug, "vsx", t, name, tracks))
+            taken.add(slug)
+            log.info("bonus target %s (vsx, max=%.1f)", slug, row["mag"])
+    return found
+
+
 def run(ctx: Context) -> dict:
     cfg = ctx.config.track
     frames = ctx.store.read_table("frames.ecsv")
@@ -114,18 +185,17 @@ def run(ctx: Context) -> dict:
     observatory = manifest.get("observatory", "")
     object_name = manifest.get("object", "")
 
-    if cfg.skybot or cfg.vsx:
-        log.warning("skybot/vsx bonus-target discovery arrives in Phase 5 — "
-                    "only the configured targets are tracked")
-
     targets = []
     for t in ctx.config.targets:
         slug = target_slug(t.id)
         designation = t.id or object_name
         tracks = _provider_arrays(t, designation, observatory, jds, ctx)
-        targets.append((slug, t, designation, tracks))
+        targets.append((slug, "config", t, designation, tracks))
         log.info("target %s (%s): provider %s", slug, designation or "?",
                  t.provider)
+
+    if cfg.skybot or cfg.vsx:
+        targets += _discover_bonus_targets(ctx, frames, jds, observatory, targets)
 
     rows = []
     n_refined = 0
@@ -149,7 +219,7 @@ def run(ctx: Context) -> dict:
         exptime = float(frame["exptime"]) if np.isfinite(frame["exptime"]) else 0.0
         data = None
 
-        for slug, t, designation, tr in targets:
+        for slug, origin, t, designation, tr in targets:
             radec = SkyCoord(tr["ra"][i], tr["dec"][i], unit="deg")
             x, y = (float(v) for v in wcs.world_to_pixel(radec))
             p0, p1 = trail_endpoints(wcs, radec, tr["ra_rate"][i],
@@ -173,7 +243,7 @@ def run(ctx: Context) -> dict:
                 n_refined += int(refined)
 
             rows.append({
-                "target": slug, "origin": "config", "file": path,
+                "target": slug, "origin": origin, "file": path,
                 "ra": tr["ra"][i], "dec": tr["dec"][i], "x": x, "y": y,
                 "ra_rate": tr["ra_rate"][i], "dec_rate": tr["dec_rate"][i],
                 "x0": float(p0[0]), "y0": float(p0[1]),
@@ -189,14 +259,18 @@ def run(ctx: Context) -> dict:
     ctx.store.write_table(track, "track.ecsv", step=NAME, config_hash=cfg_hash,
                           inputs=["frames.ecsv"])
 
-    ctx.store.set_manifest_key("targets", {slug: "config" for slug, *_ in targets})
+    ctx.store.set_manifest_key(
+        "targets",
+        {slug: {"origin": origin, "id": designation}
+         for slug, origin, t, designation, tr in targets})
     field_drift = float(np.max(drift_px)) if drift_px else 0.0
     ctx.store.set_manifest_key("field_drift_px", round(field_drift, 2))
     log.info("field drift over the night: %.1f px", field_drift)
 
     metrics = {"n_targets": len(targets), "n_frames": len(frames),
+               "n_bonus": sum(o != "config" for _, o, *_ in targets),
                "field_drift_px": round(field_drift, 2)}
-    for slug, t, designation, tr in targets:
+    for slug, origin, t, designation, tr in targets:
         sel = track["target"] == slug
         rate = float(np.nanmedian(np.hypot(
             np.asarray(track["ra_rate"][sel], dtype=float),

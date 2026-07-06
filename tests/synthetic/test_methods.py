@@ -50,6 +50,10 @@ method = "broeg"
 
 [lightcurve]
 rescale_errors = false
+
+[report]
+plots = false
+video = false
 """,
         encoding="utf-8",
     )

@@ -26,10 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "status":
         return _status(args.path)
     if args.command in ("plots", "video"):
-        print(f"mophot {args.command}: not implemented yet - the report step "
-              "writes summary.txt; plots and video land in Phase 5 (DESIGN.md §17)",
-              file=sys.stderr)
-        return 2
+        # the report step, with the other rendering suppressed
+        args.no_plots = args.command == "video"
+        args.no_video = args.command == "plots"
+        return _run(args, only="report")
     if args.command == "run":
         return _run(args, only=None)
     if args.command in STEP_NAMES:
@@ -88,9 +88,10 @@ def _build_parser() -> argparse.ArgumentParser:
     for name in STEP_NAMES:
         sub.add_parser(name, parents=[common], help=step_help[name])
 
-    for name in ("plots", "video"):
-        p = sub.add_parser(name, help=f"render the diagnostic {name} (Phase 5)")
-        p.add_argument("config", type=Path, help="night config TOML")
+    sub.add_parser("plots", parents=[common],
+                   help="re-render the diagnostic plots (runs the report step)")
+    sub.add_parser("video", parents=[common],
+                   help="re-render the diagnostic movie (runs the report step)")
 
     p_status = sub.add_parser("status", help="step states + key metrics")
     p_status.add_argument("path", nargs="?", default=Path("work"), type=Path,

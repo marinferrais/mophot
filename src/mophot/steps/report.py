@@ -1,24 +1,37 @@
 """Step 6 — report: run summary, diagnostic plots, the frame video.
 
-Phase 1 stub: writes ``report/summary.txt`` from the manifest (the
-``summary_lines()`` equivalent). Phase 5 adds the plots and the video,
-rendered exclusively from the persisted tables (DESIGN.md §4.6); the
-``--no-plots`` / ``--no-video`` run flags are already carried on the
-context for it.
+DESIGN.md §4.6, all rendered from the persisted tables — no recomputation:
+``summary.txt`` (the manifest in prose), one multi-panel diagnostics figure
+per target (bonus targets get the lightcurve panel only), and the
+frame-by-frame movie with every target's aperture, the kept comps and the
+control star overlaid. Plots and video honour both the ``[report]`` config
+and the ``--no-plots`` / ``--no-video`` run flags; the movie is best-effort
+(mp4 with ffmpeg, gif otherwise) and never gates staleness.
 """
 
 from __future__ import annotations
 
+import numpy as np
+
+from ..config import target_slug
+from ..exports import binned_curve
 from ..logs import logger
 from ..store import summary_lines
 from .base import Context
 
 NAME = "report"
 NEEDS = ("lightcurve",)
-PRODUCTS = ("report/summary.txt",)
 SECTIONS = ("report",)
 
 log = logger.getChild(NAME)
+
+
+def PRODUCTS(config):
+    out = ["report/summary.txt"]
+    if config.report.plots:
+        out += [f"report/diagnostics_{target_slug(t.id)}.png"
+                for t in config.targets]
+    return tuple(out)
 
 
 def run(ctx: Context) -> dict:
@@ -26,5 +39,61 @@ def run(ctx: Context) -> dict:
     lines = summary_lines(manifest, ctx.store.work_dir)
     path = ctx.store.prepare("report/summary.txt")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    log.info("summary written to %s (plots and video land in Phase 5)", path)
-    return {"n_summary_lines": len(lines)}
+    metrics: dict = {"n_summary_lines": len(lines)}
+
+    cfg = ctx.config.report
+    do_plots = cfg.plots and not ctx.no_plots
+    do_video = cfg.video and not ctx.no_video
+    if not (do_plots or do_video):
+        log.info("summary written to %s (plots/video disabled)", path)
+        return metrics
+
+    frames = ctx.store.read_table("frames.ecsv")
+    targets_map = {}
+    for slug, info in manifest.get("targets", {}).items():
+        targets_map[slug] = (info.get("origin", "config")
+                             if isinstance(info, dict) else str(info))
+
+    if do_plots:
+        from ..viz.plots import diagnostics_figure
+
+        with np.load(ctx.store.path("calib/matrix.npz")) as npz:
+            matrix = {key: npz[key] for key in ("comp_flux", "ref_ap", "jd")}
+        n_plots = 0
+        for slug, origin in targets_map.items():
+            lc = ctx.store.read_table(f"lightcurves/{slug}.ecsv")
+            control = ctx.store.read_table(f"lightcurves/{slug}.control.ecsv")
+            good = (np.asarray(lc["flag_bits"], dtype=int) == 0) \
+                & np.isfinite(np.asarray(lc["mag"], dtype=float))
+            binned = binned_curve(
+                lc["epoch_jd"], lc["mag"], lc["err_pho"], good,
+                ctx.config.lightcurve.bin_size, lc.meta.get("beta", 1.0))
+            fig = diagnostics_figure(lc, frames, matrix, control, binned,
+                                     full=(origin == "config"))
+            out = ctx.store.prepare(f"report/diagnostics_{slug}.png")
+            fig.savefig(out, dpi=130)
+            import matplotlib.pyplot as plt
+            plt.close(fig)
+            log.info("wrote %s", out)
+            n_plots += 1
+        metrics["n_plots"] = n_plots
+
+    if do_video:
+        from ..viz.video import render_movie
+        from .ingest import sanitize_wcs_header
+
+        track = ctx.store.read_table("track.ecsv")
+        comps = ctx.store.read_table("calib/comps.ecsv")
+        primary = next((s for s, o in targets_map.items() if o == "config"),
+                       next(iter(targets_map), None))
+        if primary is not None:
+            lc = ctx.store.read_table(f"lightcurves/{primary}.ecsv")
+            out = render_movie(
+                ctx.store.prepare("report/movie"), frames, track, lc, comps,
+                manifest.get("control", {}), sanitize_wcs_header,
+                fps=cfg.video_fps, step=max(1, int(cfg.video_step)))
+            if out is not None:
+                log.info("wrote %s", out)
+                metrics["movie"] = out.name
+
+    return metrics

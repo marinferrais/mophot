@@ -172,11 +172,11 @@ def _detection_series(per_frame, radec, tol_arcsec, ref_ap):
 
 
 def _target_median_mags(ctx, files, ref_ap):
-    """Per-target median instrumental magnitude (control-star brightness match)."""
+    """Per-target median instrumental magnitude (control-star brightness
+    match) — every target measured in step 3, bonus targets included."""
     targets = ctx.store.read_table("phot/targets.ecsv")
     out = {}
-    for t in ctx.config.targets:
-        slug = target_slug(t.id)
+    for slug in sorted(set(str(s) for s in targets["target"])):
         rows = targets[targets["target"] == slug]
         flux = np.asarray(rows[f"flux_{ref_ap}"], dtype=float)
         with np.errstate(invalid="ignore"):

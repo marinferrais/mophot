@@ -112,8 +112,10 @@ class MetadataConfig:
 
 @dataclass
 class ReportConfig:
+    plots: bool = True
     video: bool = True
     video_step: int = 1
+    video_fps: int = 5
 
 
 # TOML section name -> dataclass, in file order (also the order of the
@@ -474,6 +476,8 @@ id = ""                    # default: OBJECT header
 # telescope = "0.6m f/8 + CCD"
 
 [report]
-# video = true
-# video_step = 1
+# plots = true
+# video = true                # ffmpeg -> .mp4, else falls back to .gif
+# video_step = 1              # render every N-th frame
+# video_fps = 5
 """

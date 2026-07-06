@@ -54,6 +54,10 @@ method = "broeg"
 # the point-to-point rescale would read the signal as noise; assert against
 # the a-priori error model instead
 rescale_errors = false
+
+[report]
+plots = false
+video = false
 """,
         encoding="utf-8",
     )

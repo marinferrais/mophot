@@ -28,6 +28,10 @@ relative_radii = {{ start = 0.8, stop = 3.5, n = 8 }}
 
 [calibrate]
 method = "broeg"
+
+[report]
+plots = false
+video = false
 {extra}
 """,
         encoding="utf-8",

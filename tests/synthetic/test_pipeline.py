@@ -41,7 +41,8 @@ def test_run_end_to_end(toy_night, work_dir):
     manifest = read_manifest(work_dir)
     assert manifest["target"] == "1997 NC1"
     assert manifest["observatory"] == "I40"          # TELESCOP=TRAPPIST alias
-    assert manifest["targets"] == {"1997_NC1": "config"}
+    assert manifest["targets"] == {"1997_NC1": {"origin": "config",
+                                                "id": "1997 NC1"}}
     assert manifest["instrument"]["gain"] == 1.1
     assert set(manifest["steps"]) == set(ALL_STEPS)
     for name in ALL_STEPS:
@@ -154,11 +155,15 @@ def test_status_before_any_run(tmp_path, capsys):
     assert "nothing has run yet" in capsys.readouterr().err
 
 
-def test_init_config_and_video_stub(tmp_path, capsys):
+def test_init_config(tmp_path):
     target = tmp_path / "night.toml"
     assert main(["init-config", str(target)]) == 0
     assert target.exists()
     assert main(["init-config", str(target)]) == 1  # refuses to overwrite
 
-    assert main(["video", str(target)]) == 2
-    assert "Phase 5" in capsys.readouterr().err
+
+def test_video_requires_pipeline_products(toy_night, capsys):
+    # plots/video are the report step re-run; without upstream products
+    # they fail with the usual missing-dependency message
+    assert main(["video", str(toy_night)]) == 1
+    assert "needs 'lightcurve'" in capsys.readouterr().err

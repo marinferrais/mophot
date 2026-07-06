@@ -4,17 +4,17 @@ Moving-object photometry: a step-based, resumable, fully logged lightcurve
 pipeline for asteroids, comets and (as a by-product) fixed targets. Successor
 of `phot_diff`; the full design is in [DESIGN.md](DESIGN.md).
 
-**Status: Phase 4** (DESIGN.md §17). The pipeline is scientifically
-complete for a single night: multi-target (several objects per run), the
-full §5 method matrix — `broeg`, `broeg_zp`, `zeropoint`, `selfcal` — on
-both tracked and drifting (non-sidereal) fields, catalog calibration with
-colour term / robust ZP / solar-colour selection and on-disk query caches,
-per-target control-star QC, the full per-point flag set (string + bitmask),
-and per-target exports (`.rst` for phot_lightcurves, ALCDEF v2, `.npz`).
-Everything is validated against synthetic injected truth (absolute recovery
-on a known-zero-point catalog, drifting-field detect/chained modes).
-Phase 5 brings plots, the diagnostic video, and the SkyBoT / AAVSO-VSX
-bonus targets.
+**Status: Phase 5 complete** (DESIGN.md §17). The single-night pipeline is
+feature-complete: multi-target runs, the full §5 method matrix — `broeg`,
+`broeg_zp`, `zeropoint`, `selfcal` — on tracked and drifting fields,
+catalog calibration with on-disk query caches, control-star QC, the full
+flag set, per-target exports (`.rst`, ALCDEF v2, `.npz`), per-target
+diagnostic plots and the frame-by-frame movie, and automatic bonus targets
+(known movers via SkyBoT, variable stars via AAVSO VSX). Everything is
+validated against synthetic injected truth; an env-gated golden-dataset
+harness guards real nights. See **[docs/pipeline.md](docs/pipeline.md)**
+for the user guide. Later (§17.6): starsub absorption, comet apertures,
+trail-PSF photometry.
 
 ## Installation
 

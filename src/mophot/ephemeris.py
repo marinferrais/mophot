@@ -8,8 +8,12 @@ re-runs are offline (and iterating on the track step no longer re-queries
 Horizons every time).
 
 Observatory resolution moved to ``registry.resolve_observatory`` (it is
-registry + header logic owned by the ingest step, §4.1). The ``file`` and
-``fixed`` track providers of §12.1 arrive with the track step in Phase 3.
+registry + header logic owned by the ingest step, §4.1).
+
+Bonus-target discovery (§4.2) lives here beside the track providers:
+``skybot_movers`` finds *known* solar-system objects in the field (SkyBoT
+cone search, IMCCE) and ``vsx_variables`` known variable stars (AAVSO VSX
+via Vizier) — both magnitude-limited and cached to disk like Horizons.
 """
 
 from __future__ import annotations
@@ -184,6 +188,94 @@ def query_ephemeris(target, observatory, jds, chunk_size=25, cache_dir=None):
 
     radec = SkyCoord(ra=eph["RA"], dec=eph["DEC"], unit=(u.deg, u.deg))
     return radec, eph
+
+
+def _cached_table(cache_dir, payload, fetch):
+    """Generic on-disk ECSV cache for a discovery query."""
+    cache_file = None
+    if cache_dir is not None:
+        digest = hashlib.sha1(json.dumps(payload).encode("utf-8")).hexdigest()[:12]
+        cache_file = Path(cache_dir) / f"{payload[0]}_{digest}.ecsv"
+        if cache_file.exists():
+            return Table.read(cache_file, format="ascii.ecsv")
+    out = fetch()
+    if out is not None and cache_file is not None:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        out.write(cache_file, format="ascii.ecsv", overwrite=True)
+    return out
+
+
+def skybot_movers(center, radius_deg, epoch_jd, observatory, maglimit=20.0,
+                  cache_dir=None):
+    """Known solar-system objects in the field: SkyBoT cone search (IMCCE).
+
+    One query at a representative epoch (mid-night) — each returned object
+    then gets a proper Horizons track like any configured target. Returns a
+    Table (``name, ra, dec, mag``) of movers brighter than ``maglimit``,
+    empty when none; the query is cached like Horizons.
+    """
+    payload = ["skybot-v1", round(float(center[0]), 4),
+               round(float(center[1]), 4), round(float(radius_deg), 4),
+               round(float(epoch_jd), 4), str(observatory), float(maglimit)]
+
+    def fetch():
+        from astropy.time import Time
+        from astroquery.imcce import Skybot
+
+        try:
+            res = Skybot.cone_search(
+                SkyCoord(center[0] * u.deg, center[1] * u.deg),
+                radius_deg * u.deg, Time(epoch_jd, format="jd"),
+                location=str(observatory))
+        except Exception as exc:                 # includes "no object found"
+            if "No solar system object" in str(exc):
+                return Table(names=("name", "ra", "dec", "mag"),
+                             dtype=("U64", float, float, float))
+            raise
+        return Table({
+            "name": [str(n) for n in res["Name"]],
+            "ra": np.asarray(res["RA"].to_value(u.deg), dtype=float),
+            "dec": np.asarray(res["DEC"].to_value(u.deg), dtype=float),
+            "mag": np.asarray(res["V"], dtype=float),
+        })
+
+    out = _cached_table(cache_dir, payload, fetch)
+    return out[np.asarray(out["mag"], dtype=float) <= maglimit]
+
+
+def vsx_variables(center, radius_deg, maglimit=17.0, cache_dir=None):
+    """Known variable stars in the field: AAVSO VSX (Vizier B/vsx).
+
+    Returns a Table (``name, ra, dec, mag``) of variables brighter (at
+    maximum) than ``maglimit`` — measured as fixed bonus targets
+    (PhotometryPipeline style). Cached to disk.
+    """
+    payload = ["vsx-v1", round(float(center[0]), 4),
+               round(float(center[1]), 4), round(float(radius_deg), 4),
+               float(maglimit)]
+
+    def fetch():
+        from astroquery.vizier import Vizier
+
+        viz = Vizier(columns=["Name", "RAJ2000", "DEJ2000", "max", "Type"],
+                     row_limit=1000)
+        res = viz.query_region(
+            SkyCoord(center[0] * u.deg, center[1] * u.deg),
+            radius=radius_deg * u.deg, catalog="B/vsx/vsx")
+        if not len(res):
+            return Table(names=("name", "ra", "dec", "mag"),
+                         dtype=("U64", float, float, float))
+        t = res[0]
+        return Table({
+            "name": [str(n) for n in t["Name"]],
+            "ra": np.asarray(t["RAJ2000"], dtype=float),
+            "dec": np.asarray(t["DEJ2000"], dtype=float),
+            "mag": np.asarray(t["max"], dtype=float),
+        })
+
+    out = _cached_table(cache_dir, payload, fetch)
+    mag = np.asarray(out["mag"], dtype=float)
+    return out[np.isfinite(mag) & (mag <= maglimit)]
 
 
 def project_to_pixels(wcs, radec):

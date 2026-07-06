@@ -1,0 +1,173 @@
+# The mophot pipeline — user guide
+
+`mophot` measures lightcurves of moving targets (asteroids, comets) and —
+as a by-product — fixed targets such as variable stars, from FITS frames
+that are already bias/dark/flat-calibrated and plate-solved. It is
+step-based, resumable and fully logged: each step reads and writes files in
+a *work directory*, so a run can go end-to-end, one step at a time, or
+restart from any step, and every action and number is recorded.
+
+The design rationale lives in [DESIGN.md](../DESIGN.md); this guide is the
+day-to-day reference.
+
+## Quickstart
+
+```
+mophot init-config night.toml     # write a template, edit [paths] + [target]
+mophot run night.toml             # everything: ingest ... report
+mophot status work/               # step states + headline metrics
+```
+
+The iteration loop the pipeline optimises for — the expensive steps (1–3)
+never re-run unless their inputs changed:
+
+```
+mophot run night.toml                                          # first pass
+mophot run night.toml --set calibrate.method=broeg_zp --from calibrate
+mophot run night.toml --set lightcurve.bin_size=0.003 --from lightcurve
+```
+
+Common flags: `-v`/`-vv` (console log level; warnings always shown),
+`--set section.key=value` (repeatable config override), `--force` (ignore
+staleness), `--no-plots` / `--no-video`, `--obs-config FILE`, `--no-log`.
+
+## The six steps and their products
+
+| step | reads | writes | re-run cost |
+|---|---|---|---|
+| 1 `ingest` | FITS headers + pixels | `frames.ecsv` (times, band, airmass, WCS validity, FWHM, background, QC rejects + quality weights) | cheap |
+| 2 `track` | headers, Horizons/positions | `track.ecsv` (frame × target: RA/Dec, x/y, rates, trail endpoints, in-FOV) | cheap (cached queries) |
+| 3 `photometry` | pixels | `phot/sources.npz` (every detection × full aperture ladder), `phot/targets.ecsv` (forced target photometry) | **expensive** (`[photometry] n_jobs` parallelises) |
+| 4 `calibrate` | tables only | `calib/`: comps census, catalog, per-frame zero points, comp matrix, control stars | seconds |
+| 5 `lightcurve` | tables only | `lightcurves/<slug>.ecsv` + control QC + exports | seconds |
+| 6 `report` | tables (+ pixels for the video) | `report/`: summary, per-target diagnostics PNG, movie | render time |
+
+Everything in the work dir is plain ECSV (open it in anything) except the
+bulky per-frame detection matrices (`.npz`). Every table's metadata records
+the pipeline version, writing step, config hash and inputs.
+
+`manifest.json` is the machine-readable twin of `mophot.log`: per-step
+status, timings, config hashes, key metrics and warnings. `mophot run`
+uses it for **staleness**: a step re-runs iff it is missing, failed, its
+config section changed, or an upstream step re-ran.
+
+## Choosing a method
+
+`[calibrate] method` picks how the comparison light is modelled and whether
+the curve is tied to a catalog (DESIGN.md §5):
+
+| method | comparison model | absolute anchor | use when |
+|---|---|---|---|
+| `broeg` | common-star ensemble, Broeg weights | none (relative) | best pure lightcurve shape; rotation periods |
+| `broeg_zp` | common-star ensemble | one global catalog ZP | shape of `broeg` + a calibrated level |
+| `zeropoint` | catalog stars, per frame | per-frame catalog ZP | absolute photometry; sparse/variable comps |
+| `selfcal` | all persistent stars (ubercal) | none (relative) | drifting fields without catalog coverage |
+
+The **field regime** is detected automatically from the WCS drift: on a
+*tracked* field a fixed star list is matched through every frame; on a
+*drifting* field (non-sidereal tracking) `zeropoint` matches each frame's
+detections to the catalog directly and `selfcal` chains detections into a
+star network. `broeg`/`broeg_zp` need common stars and refuse a drifting
+field loudly.
+
+Catalog knobs (`[calibrate]`): `catalog` forces one provider (`refcat2`,
+`gaia`, `apass`, `ps1`, `sdss`); `solar_colors` keeps only solar-colour
+calibrators (asteroids reflect sunlight); `color_term` fits a zero-point
+colour coefficient; `zp_robust` uses a per-frame median instead of the
+weighted mean (kills single-star "sawtooth"); `reject_variable_comps`
+drops ensemble stars with a high variability index.
+
+## Errors and flags
+
+Two error columns, kept separate end to end (§13): `err_pho` is the
+per-point photometric error (CCD model + scintillation, optionally rescaled
+to the observed scatter); `err_abs` is the calibration error (ZP fit or
+single-anchor uncertainty) — empty for relative methods. The red-noise
+`beta` (Pont 2006) is recorded in the table metadata and inflates binned
+errors.
+
+Nothing is silently dropped: points carry `flags` (strings) and
+`flag_bits` (bitmask): `INVALID` 1, `CONTAMINATED` 2, `LOW_SNR` 4,
+`HIGH_AIRMASS` 8, `BAD_FWHM` 16, `POOR_ZP` 32, `TRAILED` 64,
+`REFINED_CENTROID` 128. `HIGH_AIRMASS`/`BAD_FWHM` thresholds come from
+`[ingest] max_airmass` / `max_fwhm_factor` (0 = off); `LOW_SNR`/`POOR_ZP`
+from `[lightcurve] snr_min` / `max_zp_err`.
+
+Each target also gets a **control star** — a comparison of similar
+brightness reduced exactly like the target (`lightcurves/<slug>.control.ecsv`).
+For catalog methods its residual vs the catalog magnitude reports accuracy;
+for relative methods its rms reports repeatability.
+
+## Multiple targets and bonus discovery
+
+One run = one field + night + instrument, any number of targets. List them
+as `[[targets]]` blocks (the first is the *primary*: it names the work
+dir); `[target]` is shorthand for a single entry. Providers are inferred:
+a Horizons designation, a `positions` file (`jd, ra, dec` columns,
+interpolated), or fixed `ra`/`dec` (variable stars).
+
+Known objects can be discovered automatically (`[track]`):
+
+```toml
+[track]
+skybot = true            # known movers in the FOV (IMCCE SkyBoT cone search)
+skybot_maglimit = 20.0
+vsx = true               # known variable stars (AAVSO VSX)
+vsx_maglimit = 17.0
+```
+
+Discovered objects become bonus targets (`origin` `skybot`/`vsx` in
+`track.ecsv` and the manifest): full lightcurves and control QC, but no
+`.rst`/ALCDEF exports and only the lightcurve panel in the report.
+Duplicates of configured targets are skipped. Discovery of *unknown*
+movers is out of scope. Every target's track is excluded from ensembles by
+construction (`near_target`), so a variable star can never contaminate its
+own calibration.
+
+## Exports
+
+Next to each configured target's `lightcurves/<slug>.ecsv`:
+
+- `<slug>.rst` — `targetname epoch mag err_abs err_pho filter band texp
+  observatory`, the format `phot_lightcurves` reads. Relative methods leave
+  `err_abs`/`band` empty on purpose (no photometric calibration).
+- `<slug>_alcdef.txt` — one ALCDEF v2 session (`[metadata]` fills observer,
+  contact and telescope fields; `DIFFERMAGS` reflects the method).
+- `<slug>.npz` — arrays incl. the beta-inflated binned curve.
+
+## Caches and offline re-runs
+
+Horizons ephemerides, catalog cones, SkyBoT and VSX queries are all cached
+under `work/calib/cache/`. A re-run with unchanged inputs touches no
+network — iterate on a plane.
+
+## Observatory registry
+
+Instrument constants (gain, read noise, aperture, elevation), telescope
+aliases, header-keyword lists and the filter→band map live in a bundled
+TOML registry. Add your telescope in an override file (first found wins):
+`--obs-config PATH` → `$MOPHOT_OBSERVATORIES` →
+`~/.config/mophot/observatories.toml`. Your file only needs the keys you
+change; `[observatory.<CODE>.defaults.<section>]` blocks can even change
+run-config defaults per instrument.
+
+## Troubleshooting
+
+- *"Could not determine an IAU observatory code"* — set
+  `[ingest] observatory = "<code>"` or add your telescope's aliases to the
+  registry override.
+- *"no reference catalog with >= 3 stars"* — check the band (filter→band
+  mapping), force a denser catalog, or use a relative method.
+- *"method 'broeg' needs a common-star ensemble but the field drifts"* —
+  non-sidereal night: use `zeropoint` or `selfcal`.
+- *"every frame was rejected"* — read `frames.ecsv`'s `reject_reason`
+  column (bad WCS, too few stars, insane FWHM).
+- A step keeps re-running? `mophot status work/` shows each step's config
+  hash; any `--set` touching its sections marks it stale — that is the
+  design working.
+
+## Golden-dataset regression
+
+Recorded real nights guard against regressions the synthetic tests cannot
+see. Point `MOPHOT_GOLDEN` at a directory of spec files (see
+`tests/golden/test_golden.py` for the format) and run `pytest tests/golden`.
