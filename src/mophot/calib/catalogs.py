@@ -363,17 +363,20 @@ def _query_one(spec, center, radius, band, mag_limit, max_err, row_limit, color_
 
 def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
                   max_err=0.05, min_stars=3, max_stars=300, row_limit=10000,
-                  color_bands=None, min_direct_stars=15, solar=False, solcol=0.2):
+                  color_bands=None, min_direct_stars=15, density_factor=4.0,
+                  solar=False, solcol=0.2):
     """Query the catalog hierarchy for reference stars in ``band``.
 
-    **Direct-band preference:** a catalog that provides ``band`` *directly* (no
-    colour transform — see ``CatalogSpec.native_bands``) is chosen when it yields
-    >= ``min_direct_stars`` usable stars; otherwise the search falls back to the
-    densest catalog with >= ``min_stars`` (which may apply a Sloan->Cousins Lupton
-    transform). The transform adds ~10-15 mmag of per-star scatter and a small
-    zero-point bias (validated on 44 Nysa vs PhotometryPipeline: RefCat2->RC gave
-    ZP err 102 mmag / 23 mmag scatter, Gaia-synth direct-R 35 mmag / 4 mmag), so a
-    direct band wins whenever it is dense enough to be robust per frame.
+    **Direct-band vs density.** A catalog that provides ``band`` *directly* (no
+    colour transform — see ``CatalogSpec.native_bands``) avoids the Sloan->Cousins
+    Lupton transform's ~10-15 mmag of per-star scatter and its small zero-point
+    bias, so it is preferred when it has >= ``min_direct_stars`` usable stars.
+    But a per-frame zero point's error scales as sigma / sqrt(N), so a *much*
+    denser transformed catalog beats a sparse direct one: the direct band is
+    kept only unless a fallback catalog is at least ``density_factor`` x denser,
+    in which case that denser catalog wins. This is what keeps a drifting or
+    galactic-plane field off a sparse Gaia-synth cone (1997 NC1: Gaia-synth 21
+    direct-R stars vs RefCat2 6824 transformed-R -> RefCat2).
 
     Returns an astropy ``Table`` (``ra, dec, mag, mag_err, [color]``) with
     ``meta['catalog']`` / ``meta['band']``, or ``None``. ``color_bands`` (e.g.
@@ -397,18 +400,24 @@ def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
     def finalize(out):
         return out[:max_stars] if (max_stars and len(out) > max_stars) else out
 
-    # pass 1: a direct-band catalog, if it is robust enough for a per-frame ZP
+    # densest direct-band catalog robust enough for a per-frame ZP, and the
+    # densest catalog overall (any band, transform allowed)
+    direct = dense = None
     for key in hierarchy:
         spec, out = fetch(key)
-        if (spec is not None and out is not None and band in spec.native_bands
-                and len(out) >= max(min_stars, min_direct_stars)):
-            return finalize(out)
-    # pass 2: fall back to the densest catalog meeting the basic minimum
-    for key in hierarchy:
-        _, out = fetch(key)
-        if out is not None and len(out) >= min_stars:
-            return finalize(out)
-    return None
+        if spec is None or out is None or len(out) < min_stars:
+            continue
+        if dense is None or len(out) > len(dense):
+            dense = out
+        if (band in spec.native_bands and len(out) >= min_direct_stars
+                and (direct is None or len(out) > len(direct))):
+            direct = out
+    # keep the direct band unless a transformed catalog is >= density_factor x
+    # denser (its sqrt(N) precision then outweighs the transform penalty)
+    if direct is not None and (dense is None
+                               or len(dense) < density_factor * len(direct)):
+        return finalize(direct)
+    return finalize(dense) if dense is not None else None
 
 
 def _catalog_color(spec, t, color_bands):
@@ -443,7 +452,8 @@ def track_centers(radec_track, radius):
 
 def query_catalog_track(centers, radius, band, hierarchy=None, mag_limit=20.0,
                         max_err=0.05, max_stars_per_cone=3000, row_limit=10000,
-                        color_bands=None, min_direct_stars=15, solar=False, solcol=0.2):
+                        color_bands=None, min_direct_stars=15, density_factor=4.0,
+                        solar=False, solcol=0.2):
     """Query the catalog at several cone centres along a track and merge them
     (de-duplicating stars within ~1 arcsec). Returns a Table or None.
 
@@ -462,6 +472,7 @@ def query_catalog_track(centers, radius, band, hierarchy=None, mag_limit=20.0,
                              mag_limit=mag_limit, max_err=max_err, min_stars=1,
                              max_stars=max_stars_per_cone, row_limit=row_limit,
                              color_bands=color_bands, min_direct_stars=mds,
+                             density_factor=density_factor,
                              solar=solar, solcol=solcol)
 
     picks = [probe(i, min_direct_stars) for i in sorted({0, n // 4, n // 2, 3 * n // 4, n - 1})]
@@ -479,7 +490,8 @@ def query_catalog_track(centers, radius, band, hierarchy=None, mag_limit=20.0,
         t = query_catalog(c, radius, band, hierarchy=chosen, mag_limit=mag_limit,
                           max_err=max_err, min_stars=1, max_stars=max_stars_per_cone,
                           row_limit=row_limit, color_bands=color_bands,
-                          min_direct_stars=min_direct_stars, solar=solar, solcol=solcol)
+                          min_direct_stars=min_direct_stars,
+                          density_factor=density_factor, solar=solar, solcol=solcol)
         if t is not None:
             tables.append(t)
     if not tables:

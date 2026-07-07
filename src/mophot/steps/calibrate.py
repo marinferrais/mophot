@@ -123,7 +123,10 @@ def _fetch_catalog(ctx, per_frame, band):
     centers = np.asarray(centers)
     radius = (radius_deg * 1.2 + 1.0 / 60.0) * u.deg
 
-    payload = json.dumps(["catalog-v1", cfg.catalog, band, cfg.solar_colors,
+    # cache version: bump when the catalog *selection* logic changes so a
+    # re-run does not silently reuse a table chosen by the old rule (v2 =
+    # density-aware direct-vs-transformed choice, see calib.catalogs)
+    payload = json.dumps(["catalog-v2", cfg.catalog, band, cfg.solar_colors,
                           bool(color_bands),
                           np.round(centers, 5).tolist(),
                           round(float(radius.to_value(u.deg)), 5)])

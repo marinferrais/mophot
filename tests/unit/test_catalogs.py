@@ -136,13 +136,34 @@ def fake_query_one(rows_by_key, calls=None):
     return _fake
 
 
-def test_direct_band_catalog_preferred(monkeypatch):
-    # Cousins R: refcat2 (transformed) is dense, gaia_synth (direct R) modest
+def test_direct_band_catalog_preferred_at_comparable_density(monkeypatch):
+    # Cousins R with comparable densities: the direct-R catalog wins (it skips
+    # the Lupton transform's per-star scatter + ZP bias). refcat2 90 < 4 x 30.
     monkeypatch.setattr(cat, "_query_one",
-                        fake_query_one({"refcat2": 100, "gaia_synth": 20}))
+                        fake_query_one({"refcat2": 90, "gaia_synth": 30}))
     out = cat.query_catalog(CENTER, RADIUS, "R")
     assert out.meta["catalog"] == "GaiaDR3-synth"
-    assert len(out) == 20
+    assert len(out) == 30
+
+
+def test_dense_transformed_beats_sparse_direct(monkeypatch):
+    # the 1997 NC1 case: Gaia-synth has direct R but is ~300x sparser than
+    # RefCat2 here; per-frame ZP error ~ sigma/sqrt(N) makes the dense
+    # transformed catalog win (>= density_factor x denser)
+    monkeypatch.setattr(cat, "_query_one",
+                        fake_query_one({"refcat2": 6800, "gaia_synth": 21}))
+    out = cat.query_catalog(CENTER, RADIUS, "R")
+    assert out.meta["catalog"] == "ATLAS-RefCat2"
+
+
+def test_density_factor_boundary(monkeypatch):
+    # just below density_factor keeps the direct band; at/above flips to dense
+    monkeypatch.setattr(cat, "_query_one",
+                        fake_query_one({"refcat2": 119, "gaia_synth": 30}))
+    assert cat.query_catalog(CENTER, RADIUS, "R").meta["catalog"] == "GaiaDR3-synth"
+    monkeypatch.setattr(cat, "_query_one",
+                        fake_query_one({"refcat2": 120, "gaia_synth": 30}))
+    assert cat.query_catalog(CENTER, RADIUS, "R").meta["catalog"] == "ATLAS-RefCat2"
 
 
 def test_falls_back_to_densest_when_direct_too_sparse(monkeypatch):
