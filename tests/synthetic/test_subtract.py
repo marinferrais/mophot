@@ -141,6 +141,37 @@ def test_disable_drops_diff_products(night):
     assert manifest["subtract"]["enabled"] is False
 
 
+def test_parallel_subtract_matches_serial(tmp_path):
+    """[subtract] n_jobs > 1 parallelises registration + subtraction over
+    frames; the result must be identical to the serial run."""
+    from astropy.table import Table
+
+    data = tmp_path / "data"
+    truth = make_night(data, n_frames=8, shape=(150, 150), n_stars=16, seed=13,
+                       target_start=(30.0, 40.0), target_step=STEP,
+                       encounter_frame=4.0, encounter_flux=6.0e4)
+    write_positions_file(truth, data / "positions.ecsv")
+
+    def run(name, n_jobs):
+        cfg = tmp_path / f"{name}.toml"
+        cfg.write_text(_config_text(data, name, enabled=True), encoding="utf-8")
+        assert main(["run", str(cfg), "--set", f"subtract.n_jobs={n_jobs}"]) == 0
+        return Table.read(tmp_path / name / "frames.ecsv", format="ascii.ecsv")
+
+    serial = run("ser", 1)
+    parallel = run("par", 2)
+
+    assert int((np.asarray(serial["file_sub"]) != "").sum()) == 8
+    assert int((np.asarray(parallel["file_sub"]) != "").sum()) == 8
+    for col in ("tmpl_scale", "kernel_sum", "diff_rms", "sub_chi"):
+        x = np.asarray(serial[col], dtype=float)
+        y = np.asarray(parallel[col], dtype=float)
+        ok = np.isfinite(x) & np.isfinite(y)
+        assert ok.sum() >= 6, col
+        np.testing.assert_allclose(x[ok], y[ok], rtol=1e-4, atol=1e-4,
+                                   err_msg=f"{col} differs serial vs parallel")
+
+
 def test_drifting_field_declines(tmp_path):
     data = tmp_path / "data"
     truth = make_night(data, n_frames=8, shape=(160, 160), n_stars=20, seed=9,

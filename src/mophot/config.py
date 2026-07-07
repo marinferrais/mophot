@@ -89,6 +89,7 @@ class SubtractConfig:
     n_stamps: int = 40             # kernel-fit stars
     min_stamps: int = 5
     min_dwell: int = 10            # frames overlapping each frame's footprint
+    n_jobs: int = 1                # processes for register + subtract (per frame)
 
 
 @dataclass
@@ -484,6 +485,7 @@ id = ""                    # default: OBJECT header
 # kernel_size = 21         # matching kernel side, px (odd)
 # spatial_order = 1        # kernel variation across the field (0 = constant)
 # n_stamps = 40            # kernel-fit stars
+# n_jobs = 1               # parallel processes (register + subtract per frame)
 
 [photometry]
 # relative_radii = { start = 0.1, stop = 5.0, n = 30 }

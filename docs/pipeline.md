@@ -161,7 +161,10 @@ Details worth knowing:
   (~1 = stars subtracted to the noise).
 - Knobs: `mask_radius_fwhm`, `kernel_size`, `spatial_order` (kernel
   variation across wide detectors), `n_stamps`, `max_stack_gb` (larger
-  nights stack in row bands to bound RAM).
+  nights stack in row bands to bound RAM), and **`n_jobs`** — the step is
+  the slowest one on full-frame data, so set `n_jobs` to your core count
+  to register and subtract frames in parallel (near-linear speedup; ~4× on
+  4 cores).
 
 ## Exports
 

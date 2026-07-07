@@ -26,6 +26,8 @@ are measured on the difference images).
 from __future__ import annotations
 
 import shutil
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
@@ -116,16 +118,12 @@ def run(ctx: Context) -> dict:
         ctx, all_frames, good, ref, grid_wcs, shape, fwhm_med,
         grid_tracks, subtractable, gain)
 
-    # per-frame subtraction in the native grid
-    backend = lib.get_backend(cfg.backend, cfg)
-    # the template already carries NaN at its holes, so reprojecting it once
-    # yields both the interpolated values and the hole/coverage mask (bilinear
-    # propagates NaN one pixel into a hole, which the kernel dilation absorbs)
+    # per-frame subtraction in each frame's native grid, parallel over frames.
+    # The template already carries NaN at its holes, so reprojecting it once per
+    # frame (in the worker) yields both the interpolated values and the hole/
+    # coverage mask (bilinear propagates NaN one pixel in; the kernel dilation
+    # absorbs it).
     tmpl_median = float(np.nanmedian(template))
-    khw = cfg.kernel_size // 2
-
-    from reproject import reproject_interp
-
     n = len(all_frames)
     cols = {
         "file_sub": np.array([""] * n, dtype=object),
@@ -134,50 +132,26 @@ def run(ctx: Context) -> dict:
         "diff_rms": np.full(n, np.nan),
         "sub_chi": np.full(n, np.nan),
     }
+    n_jobs = max(1, int(cfg.n_jobs))
+    if n_jobs > 1:
+        log.info("subtracting %d frames on %d processes", len(good), n_jobs)
+    jobs = [(int(i), str(all_frames["file"][i]),
+             float(fwhm[i]) if np.isfinite(fwhm[i]) else fwhm_med,
+             float(all_frames["bkg_rms"][i]), float(scales[i]))
+            for i in good]
+    initargs = (template, grid_wcs, stamps_world, cfg, gain, tmpl_median,
+                str(ctx.store.path("subtract")))
     n_sub = 0
-    for i in good:
-        path = str(all_frames["file"][i])
-        with fits.open(path, memmap=False) as hdul:
-            data = np.asarray(hdul[0].data, dtype=float)
-            header = sanitize_wcs_header(hdul[0].header)
-        wcs = WCS(header)
-        data_nosky = data - lib.grid_background(data)
-
-        tmpl_f, footprint = reproject_interp(
-            (template, grid_wcs), wcs, shape_out=data.shape, order="bilinear")
-        bad_f = (footprint < 0.5) | ~np.isfinite(tmpl_f)
-        # convolving the template smears its bad pixels over the kernel
-        bad_dilated = (binary_dilation(
-            bad_f, structure=np.ones((2 * khw + 1, 2 * khw + 1), dtype=bool))
-            if bad_f.any() else bad_f)
-        tmpl_f = np.where(np.isfinite(tmpl_f), tmpl_f, tmpl_median)
-
-        sx, sy = wcs.world_to_pixel(stamps_world)
-        stamps_f = np.column_stack([sx, sy])
-        f = float(fwhm[i]) if np.isfinite(fwhm[i]) else fwhm_med
-        meta = lib.FrameMeta(
-            gain=gain, bkg_rms=float(all_frames["bkg_rms"][i]),
-            fwhm=f, tmpl_scale=float(scales[i]))
-        try:
-            result = backend.subtract(data_nosky, tmpl_f, stamps_f, meta)
-        except (ValueError, np.linalg.LinAlgError) as exc:
-            log.warning("%s: subtraction failed (%s) - this frame keeps its "
-                        "original photometry", path, exc)
+    for res in _run_jobs(_init_subtract, initargs, _subtract_one, jobs, n_jobs):
+        if res.get("warn"):
+            log.warning("%s", res["warn"])
+        if res.get("failed"):
             continue
-
-        diff = result.diff
-        invalid = ~np.isfinite(data) | bad_dilated
-        diff[invalid] = np.nan
-        diff_rms = float(_mad_std(diff))
-        sub_chi = lib.star_chi(diff, data_nosky, stamps_f, meta)
-
-        rel = f"subtract/sub_{_stem(path)}.fits"
-        _write_diff(ctx.store.prepare(rel), diff, invalid, result, header,
-                    diff_rms, sub_chi, backend.name)
-        cols["file_sub"][i] = str(ctx.store.path(rel))
-        cols["kernel_sum"][i] = round(result.kernel_sum, 5)
-        cols["diff_rms"][i] = round(diff_rms, 3)
-        cols["sub_chi"][i] = round(sub_chi, 3)
+        i = res["i"]
+        cols["file_sub"][i] = res["file_sub"]
+        cols["kernel_sum"][i] = res["kernel_sum"]
+        cols["diff_rms"][i] = res["diff_rms"]
+        cols["sub_chi"][i] = res["sub_chi"]
         n_sub += 1
     cols["tmpl_scale"] = np.round(scales, 5)
 
@@ -245,8 +219,6 @@ def _grid_tracks(track, grid_wcs, mask_radius: float):
 def _build_template(ctx, all_frames, good, ref, grid_wcs, shape, fwhm_med,
                     grid_tracks, subtractable, gain):
     """Register (in memory or a memmap cache), flux-scale, mask, stack."""
-    from reproject import reproject_interp
-
     cfg = ctx.config.subtract
     fwhm = np.asarray(all_frames["fwhm_px"], dtype=float)
     exptime = np.asarray(all_frames["exptime"], dtype=float)
@@ -280,63 +252,58 @@ def _build_template(ctx, all_frames, good, ref, grid_wcs, shape, fwhm_med,
                          (float(p1[0]), float(p1[1])), r))
         return caps
 
-    def _process(i, ref_stars):
-        """Register frame i to the grid, background-free; returns
-        (registered float32 with NaN, flux scale, (xy, flux) detections)."""
-        path = str(all_frames["file"][i])
-        with fits.open(path, memmap=False) as hdul:
-            data = np.asarray(hdul[0].data, dtype=float)
-            header = sanitize_wcs_header(hdul[0].header)
-        data = data - lib.grid_background(data)
-        reg, footprint = reproject_interp(
-            (data, WCS(header)), grid_wcs, shape_out=shape, order="bilinear")
-        reg[(footprint < 0.5) | ~np.isfinite(reg)] = np.nan
-
-        stars = lib.scale_stars(reg, avoid_xy, r_excl, fwhm_med)
-        scale = 1.0
-        if cfg.scale_frames and ref_stars is not None:
-            fitted = lib.flux_scale(ref_stars, stars, cfg.match_radius_px,
-                                    cfg.min_scale_stars)
-            if fitted is None:
-                log.warning("%s: < %d matched stars for flux scaling; "
-                            "using scale 1.0", path, cfg.min_scale_stars)
-            else:
-                scale = fitted
-        return reg.astype(np.float32), scale, stars
-
     order = [ref] + [int(i) for i in good if i != ref]
     n = len(order)
     scales = np.full(len(all_frames), np.nan)
     capsules = [_capsules(i) for i in order]
+    n_jobs = max(1, int(cfg.n_jobs))
 
+    # the reference frame is registered first (serially): it establishes
+    # ref_stars, the flux-scale anchor every other frame is matched against
+    ref_reg, ref_scale, ref_stars, _ = _register_frame(
+        str(all_frames["file"][ref]), None, grid_wcs, shape, cfg,
+        avoid_xy, r_excl, fwhm_med)
+    scales[ref] = ref_scale
+    log.info("reference frame: %d stars for flux scaling", len(ref_stars[0]))
+
+    # a memmap cache is used when the cube would exceed the RAM budget, or when
+    # registering in parallel (workers return frames through the cache rather
+    # than pickling 2k arrays back); otherwise frames are kept in memory
     est_gb = n * shape[0] * shape[1] * 4 * 3 / 1e9
-    ref_stars = None
-    if est_gb <= cfg.max_stack_gb:
-        procs = []
-        for i in order:
-            reg, scale, stars = _process(i, ref_stars)
-            if ref_stars is None:
-                ref_stars = stars
-                log.info("reference frame: %d stars for flux scaling",
-                         len(stars[0]))
+    use_cache = est_gb > cfg.max_stack_gb or n_jobs > 1
+    band_rows = (shape[0] if est_gb <= cfg.max_stack_gb
+                 else max(16, int(cfg.max_stack_gb * 1e9 / (n * shape[1] * 4 * 3))))
+    if est_gb > cfg.max_stack_gb:
+        log.info("banded stacking: %.1f GB cube > %.1f GB budget -> %d-row bands",
+                 est_gb, cfg.max_stack_gb, band_rows)
+
+    mm = None
+    if not use_cache:
+        procs = [ref_reg]
+        for i in order[1:]:
+            reg, scale, _stars, warn = _register_frame(
+                str(all_frames["file"][i]), ref_stars, grid_wcs, shape, cfg,
+                avoid_xy, r_excl, fwhm_med)
+            if warn:
+                log.warning("%s", warn)
             procs.append(reg)
             scales[i] = scale
         get_band = lambda k, r0, r1: procs[k][r0:r1]  # noqa: E731
-        band_rows = shape[0]
     else:
         cache = ctx.store.path(CACHE_DIR)
         cache.mkdir(parents=True, exist_ok=True)
-        band_rows = max(16, int(cfg.max_stack_gb * 1e9 / (n * shape[1] * 4 * 3)))
-        log.info("banded stacking: %.1f GB cube > %.1f GB budget -> "
-                 "%d-row bands", est_gb, cfg.max_stack_gb, band_rows)
-        for k, i in enumerate(order):
-            reg, scale, stars = _process(i, ref_stars)
-            if ref_stars is None:
-                ref_stars = stars
-                log.info("reference frame: %d stars for flux scaling",
-                         len(stars[0]))
-            np.save(cache / f"{k}.npy", reg)
-            scales[i] = scale
+        np.save(cache / "0.npy", ref_reg)
+        del ref_reg
+        jobs = [(k, str(all_frames["file"][order[k]])) for k in range(1, n)]
+        initargs = (grid_wcs, shape, cfg, avoid_xy, r_excl, fwhm_med,
+                    ref_stars, str(cache))
+        if n_jobs > 1:
+            log.info("registering %d frames on %d processes", n, n_jobs)
+        for k, scale, warn in _run_jobs(_init_register, initargs,
+                                        _register_one, jobs, n_jobs):
+            if warn:
+                log.warning("%s", warn)
+            scales[order[k]] = scale
         mm = [np.load(cache / f"{k}.npy", mmap_mode="r") for k in range(n)]
         get_band = lambda k, r0, r1: np.asarray(mm[k][r0:r1])  # noqa: E731
 
@@ -347,7 +314,7 @@ def _build_template(ctx, all_frames, good, ref, grid_wcs, shape, fwhm_med,
             get_band, n, shape, scales[order], weight[order], capsules,
             cfg.sigma, band_rows)
     finally:
-        if est_gb > cfg.max_stack_gb:
+        if use_cache:
             del mm
             shutil.rmtree(ctx.store.path(CACHE_DIR), ignore_errors=True)
 
@@ -395,6 +362,138 @@ def _build_template(ctx, all_frames, good, ref, grid_wcs, shape, fwhm_med,
     log.info("template: %d frames stacked, median per-pixel depth %d",
              n, int(np.median(nframes)))
     return template, nframes, holes, scales, stamps_world, n
+
+
+# -- per-frame workers (parallel over frames; DESIGN.md §12.5) ----------------
+#
+# Both phases - registering frames onto the common grid for the template, and
+# subtracting the template from each frame - are independent per frame, so they
+# run in a process pool when [subtract] n_jobs > 1 (like photometry). The heavy
+# read-only state (grid WCS, ref stars, or the full template) is handed to each
+# worker process ONCE via the pool initializer, not pickled per task. ``_REG``
+# / ``_SUB`` hold that per-process state.
+
+
+def _run_jobs(init, initargs, worker, jobs, n_jobs):
+    """Yield ``worker(job)`` for each job, in a process pool (n_jobs > 1) or
+    serially in-process (n_jobs == 1). ``init(*initargs)`` sets the module-level
+    state the worker reads (grid/template/ref stars); in the serial case it runs
+    once in this process, so the worker code path is identical either way."""
+    if n_jobs > 1:
+        with ProcessPoolExecutor(max_workers=n_jobs, initializer=init,
+                                 initargs=initargs) as pool:
+            yield from pool.map(worker, jobs)
+    else:
+        init(*initargs)
+        for job in jobs:
+            yield worker(job)
+
+
+_REG: dict = {}
+
+
+def _init_register(grid_wcs, shape, cfg, avoid_xy, r_excl, fwhm_med,
+                   ref_stars, cache_dir):
+    _REG.clear()
+    _REG.update(grid_wcs=grid_wcs, shape=shape, cfg=cfg, avoid_xy=avoid_xy,
+                r_excl=r_excl, fwhm_med=fwhm_med, ref_stars=ref_stars,
+                cache_dir=Path(cache_dir))
+
+
+def _register_one(job):
+    """Worker: register frame ``order[k]`` and save it to ``cache/k.npy``."""
+    k, path = job
+    reg, scale, _stars, warn = _register_frame(
+        path, _REG["ref_stars"], _REG["grid_wcs"], _REG["shape"], _REG["cfg"],
+        _REG["avoid_xy"], _REG["r_excl"], _REG["fwhm_med"])
+    np.save(_REG["cache_dir"] / f"{k}.npy", reg)
+    return k, scale, warn
+
+
+def _register_frame(path, ref_stars, grid_wcs, shape, cfg, avoid_xy, r_excl,
+                    fwhm_med):
+    """Register one frame onto the common grid, background-free. Returns
+    ``(reg float32 with NaN outside coverage, flux scale, (xy, flux)
+    detections, warn|None)``. Pure (no logging) so it is safe in a worker."""
+    from reproject import reproject_interp
+
+    with fits.open(path, memmap=False) as hdul:
+        data = np.asarray(hdul[0].data, dtype=float)
+        header = sanitize_wcs_header(hdul[0].header)
+    data = data - lib.grid_background(data)
+    reg, footprint = reproject_interp(
+        (data, WCS(header)), grid_wcs, shape_out=shape, order="bilinear")
+    reg[(footprint < 0.5) | ~np.isfinite(reg)] = np.nan
+
+    stars = lib.scale_stars(reg, avoid_xy, r_excl, fwhm_med)
+    scale, warn = 1.0, None
+    if cfg.scale_frames and ref_stars is not None:
+        fitted = lib.flux_scale(ref_stars, stars, cfg.match_radius_px,
+                                cfg.min_scale_stars)
+        if fitted is None:
+            warn = (f"{path}: < {cfg.min_scale_stars} matched stars for flux "
+                    "scaling; using scale 1.0")
+        else:
+            scale = fitted
+    return reg.astype(np.float32), scale, stars, warn
+
+
+_SUB: dict = {}
+
+
+def _init_subtract(template, grid_wcs, stamps_world, cfg, gain, tmpl_median,
+                   subtract_dir):
+    _SUB.clear()
+    _SUB.update(template=template, grid_wcs=grid_wcs, stamps_world=stamps_world,
+                gain=gain, tmpl_median=tmpl_median,
+                subtract_dir=Path(subtract_dir),
+                backend=lib.get_backend(cfg.backend, cfg),
+                khw=cfg.kernel_size // 2)
+
+
+def _subtract_one(job):
+    """Worker: reproject the template onto frame ``i``, subtract, write the
+    difference image. Returns a small metrics dict (arrays stay in the worker)."""
+    from reproject import reproject_interp
+
+    i, path, fwhm_i, bkg_rms_i, scale_i = job
+    template, grid_wcs, khw = _SUB["template"], _SUB["grid_wcs"], _SUB["khw"]
+    with fits.open(path, memmap=False) as hdul:
+        data = np.asarray(hdul[0].data, dtype=float)
+        header = sanitize_wcs_header(hdul[0].header)
+    wcs = WCS(header)
+    data_nosky = data - lib.grid_background(data)
+
+    tmpl_f, footprint = reproject_interp(
+        (template, grid_wcs), wcs, shape_out=data.shape, order="bilinear")
+    bad_f = (footprint < 0.5) | ~np.isfinite(tmpl_f)
+    bad_dilated = (binary_dilation(
+        bad_f, structure=np.ones((2 * khw + 1, 2 * khw + 1), dtype=bool))
+        if bad_f.any() else bad_f)
+    tmpl_f = np.where(np.isfinite(tmpl_f), tmpl_f, _SUB["tmpl_median"])
+
+    sx, sy = wcs.world_to_pixel(_SUB["stamps_world"])
+    stamps_f = np.column_stack([sx, sy])
+    meta = lib.FrameMeta(gain=_SUB["gain"], bkg_rms=bkg_rms_i, fwhm=fwhm_i,
+                         tmpl_scale=scale_i)
+    backend = _SUB["backend"]
+    try:
+        result = backend.subtract(data_nosky, tmpl_f, stamps_f, meta)
+    except (ValueError, np.linalg.LinAlgError) as exc:
+        return {"i": i, "failed": True,
+                "warn": f"{path}: subtraction failed ({exc}) - this frame "
+                        "keeps its original photometry"}
+
+    diff = result.diff
+    invalid = ~np.isfinite(data) | bad_dilated
+    diff[invalid] = np.nan
+    diff_rms = float(_mad_std(diff))
+    sub_chi = lib.star_chi(diff, data_nosky, stamps_f, meta)
+    out = _SUB["subtract_dir"] / f"sub_{_stem(path)}.fits"
+    _write_diff(out, diff, invalid, result, header, diff_rms, sub_chi,
+                backend.name)
+    return {"i": i, "file_sub": str(out), "kernel_sum": round(result.kernel_sum, 5),
+            "diff_rms": round(diff_rms, 3), "sub_chi": round(sub_chi, 3)}
 
 
 def _write_diff(path, diff, invalid, result, frame_header, diff_rms, sub_chi,
