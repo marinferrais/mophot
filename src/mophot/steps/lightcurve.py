@@ -206,8 +206,13 @@ def run(ctx: Context) -> dict:
             if ctx.config.ingest.max_fwhm_factor and \
                     fwhm[i] > ctx.config.ingest.max_fwhm_factor * med_fwhm:
                 f.append("BAD_FWHM")
-            if curve.calibrated and np.isfinite(curve.zp_err_used[i]) and \
-                    curve.zp_err_used[i] > cfg.max_zp_err:
+            # POOR_ZP thresholds the absolute error the point actually carries
+            # (err_abs): the per-frame ZP sigma for `zeropoint`, the single
+            # anchor sigma_C for `broeg_zp` - NOT the raw per-frame catalog
+            # residual scatter (zp_err_used), which for broeg_zp is the
+            # per-comp catalog spread and trips on every real catalog.
+            if curve.calibrated and np.isfinite(curve.err_abs[i]) and \
+                    curve.err_abs[i] > cfg.max_zp_err:
                 f.append("POOR_ZP")
             if trailed[i]:
                 f.append("TRAILED")

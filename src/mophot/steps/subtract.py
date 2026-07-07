@@ -118,8 +118,10 @@ def run(ctx: Context) -> dict:
 
     # per-frame subtraction in the native grid
     backend = lib.get_backend(cfg.backend, cfg)
-    tmpl_filled = np.where(np.isfinite(template), template,
-                           float(np.nanmedian(template)))
+    # the template already carries NaN at its holes, so reprojecting it once
+    # yields both the interpolated values and the hole/coverage mask (bilinear
+    # propagates NaN one pixel into a hole, which the kernel dilation absorbs)
+    tmpl_median = float(np.nanmedian(template))
     khw = cfg.kernel_size // 2
 
     from reproject import reproject_interp
@@ -142,18 +144,13 @@ def run(ctx: Context) -> dict:
         data_nosky = data - lib.grid_background(data)
 
         tmpl_f, footprint = reproject_interp(
-            (tmpl_filled, grid_wcs), wcs, shape_out=data.shape,
-            order="bilinear")
-        holes_f, _ = reproject_interp(
-            (holes.astype(float), grid_wcs), wcs, shape_out=data.shape,
-            order="nearest-neighbor")
-        bad_f = (footprint < 0.5) | ~np.isfinite(tmpl_f) | (holes_f > 0.5)
+            (template, grid_wcs), wcs, shape_out=data.shape, order="bilinear")
+        bad_f = (footprint < 0.5) | ~np.isfinite(tmpl_f)
         # convolving the template smears its bad pixels over the kernel
         bad_dilated = (binary_dilation(
             bad_f, structure=np.ones((2 * khw + 1, 2 * khw + 1), dtype=bool))
             if bad_f.any() else bad_f)
-        tmpl_f = np.where(np.isfinite(tmpl_f), tmpl_f,
-                          float(np.nanmedian(tmpl_f)))
+        tmpl_f = np.where(np.isfinite(tmpl_f), tmpl_f, tmpl_median)
 
         sx, sy = wcs.world_to_pixel(stamps_world)
         stamps_f = np.column_stack([sx, sy])

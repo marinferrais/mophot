@@ -17,6 +17,7 @@ dependencies = [
     "eloy>=0.0.11b0",
     "matplotlib>=3.7",
     "reproject>=0.13",
+    "photutils>=1.10",
 ]
 
 [project.optional-dependencies]

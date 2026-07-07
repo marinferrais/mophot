@@ -30,7 +30,6 @@ from dataclasses import dataclass
 
 import numpy as np
 from astropy.stats import sigma_clip, sigma_clipped_stats
-from scipy.interpolate import RegularGridInterpolator
 from scipy.signal import fftconvolve
 
 from . import detect
@@ -226,35 +225,28 @@ def stack_core(get_band, n, shape, scales, weights, capsules, sigma, band_rows):
 
 
 def grid_background(data: np.ndarray, box_size: int = 64) -> np.ndarray:
-    """Smooth sky map: sigma-clipped median over a box grid, bilinearly
-    interpolated back to full size (NaN-aware Background2D-lite).
+    """Smooth sky map: sigma-clipped median over a box grid, interpolated back
+    to full size (photutils ``Background2D``).
 
     Transparency dims stars, not sky glow — flux-scaling a frame with its sky
     still in it would inject a scaled-sky pedestal into the template stack,
     so frames are background-subtracted with this before scaling/stacking.
     """
+    from astropy.stats import SigmaClip
+    from photutils.background import Background2D, MedianBackground
+
     ny, nx = data.shape
     box = max(8, min(box_size, max(min(ny, nx) // 4, 8)))
-    gy = int(np.ceil(ny / box))
-    gx = int(np.ceil(nx / box))
-    grid = np.full((gy, gx), np.nan)
-    for j in range(gy):
-        for i in range(gx):
-            cell = data[j * box:(j + 1) * box, i * box:(i + 1) * box]
-            cell = cell[np.isfinite(cell)]
-            if cell.size:
-                _, med, _ = sigma_clipped_stats(cell, sigma=3.0, maxiters=3)
-                grid[j, i] = med
-    if not np.isfinite(grid).any():
+    mask = ~np.isfinite(data)
+    filled = np.where(mask, np.nanmedian(data) if mask.any() else 0.0, data)
+    try:
+        bkg = Background2D(
+            filled, box, filter_size=3, sigma_clip=SigmaClip(sigma=3.0),
+            bkg_estimator=MedianBackground(), exclude_percentile=90.0,
+            mask=mask if mask.any() else None)
+    except ValueError:
         return np.zeros_like(data)
-    grid = np.where(np.isfinite(grid), grid, np.nanmedian(grid))
-
-    yc = (np.arange(gy) + 0.5) * box
-    xc = (np.arange(gx) + 0.5) * box
-    interp = RegularGridInterpolator((yc, xc), grid, method="linear",
-                                     bounds_error=False, fill_value=None)
-    yy, xx = np.mgrid[0:ny, 0:nx]
-    return interp(np.column_stack([yy.ravel(), xx.ravel()])).reshape(ny, nx)
+    return np.asarray(bkg.background, dtype=float)
 
 
 def flux_scale(ref_stars, stars, match_radius_px: float, min_stars: int):
