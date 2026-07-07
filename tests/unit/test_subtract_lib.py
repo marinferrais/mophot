@@ -104,6 +104,47 @@ def test_alard_subtracts_stars_keeps_target():
     assert recovered == pytest.approx(target_flux, rel=0.05)
 
 
+def test_chain_flux_scales_recovers_throughput():
+    """Five frames sliding along a strip, no common overlap between the
+    ends: the chained solve recovers every frame's throughput through the
+    frame-to-frame overlap graph (DESIGN.md §12.5)."""
+    rng = np.random.default_rng(42)
+    n_glob = 80
+    gxy = np.column_stack([rng.uniform(0.0, 500.0, n_glob),
+                           rng.uniform(0.0, 100.0, n_glob)])
+    base = rng.uniform(1e3, 1e5, n_glob)
+    throughput = np.array([1.0, 0.8, 1.25, 0.9, 1.1])
+
+    stars_list = []
+    for k, s in enumerate(throughput):
+        seen = (gxy[:, 0] > 80.0 * k) & (gxy[:, 0] < 80.0 * k + 180.0)
+        xy = gxy[seen] + rng.normal(0, 0.05, (int(seen.sum()), 2))
+        flux = base[seen] * s * rng.normal(1.0, 0.01, int(seen.sum()))
+        stars_list.append((xy, flux))
+    # frames 0 (x < 180) and 4 (x > 320) share no stars by construction:
+    # only the chain through the intermediate frames connects them
+    scales, n_used = lib.chain_flux_scales(stars_list, match_radius_px=1.0,
+                                           min_stars=3)
+    assert np.isfinite(scales).all()
+    assert (n_used >= 3).all()
+    # the multiplier is 1/throughput up to one global normalisation
+    prod = scales * throughput
+    np.testing.assert_allclose(prod, prod.mean(), rtol=0.02)
+
+
+def test_chain_flux_scales_flags_unconstrained_frame():
+    xy = np.array([[10.0, 10.0], [40.0, 20.0], [25.0, 40.0],
+                   [60.0, 60.0], [80.0, 15.0]])
+    flux = np.array([100.0, 200.0, 300.0, 150.0, 250.0])
+    lonely = (np.array([[500.0, 500.0]]), np.array([123.0]))
+    scales, n_used = lib.chain_flux_scales(
+        [(xy, flux), (xy + 0.1, 2.0 * flux), lonely], 1.0, 3)
+    assert np.isfinite(scales[:2]).all()
+    assert scales[0] / scales[1] == pytest.approx(2.0, rel=1e-3)
+    assert np.isnan(scales[2])
+    assert n_used[2] == 0
+
+
 def test_flux_scale_and_stack_core():
     xy = np.array([[10.0, 10.0], [40.0, 20.0], [25.0, 40.0]])
     ref = (xy, np.array([100.0, 200.0, 300.0]))

@@ -148,8 +148,18 @@ pixels are never resampled.
 
 Details worth knowing:
 
-- **Tracked fields only** for now; a drifting (non-sidereal) field declines
-  loudly (the strip-mosaic template of DESIGN.md §12.5 is a later phase).
+- **Both field regimes work.** A tracked field stacks onto the reference
+  frame's own grid. A drifting field (the mount repoints on the target
+  between exposures) gets the **strip-mosaic template**: the grid is the
+  union footprint of all frames — a thin strip, since drift is nearly
+  linear — and flux scaling is *chained* through frame-to-frame overlaps
+  (no single frame covers the strip). What bounds template quality there is
+  per-sky-pixel **dwell** (frames covering each sky position ≈ FOV / drift
+  per frame), not total drift: a night drifting 5 FOV over 400 frames still
+  stacks ~80 frames per pixel. `min_dwell` is the guardrail — below it (a
+  fast mover crossing the field in a handful of frames) the step declines
+  loudly and photometry falls back to forced apertures + `CONTAMINATED`
+  flags.
 - A target that barely moves on the sky (a fixed variable star) would punch
   a permanent hole in the template — it stays in the template and keeps its
   original-frame photometry automatically.
@@ -202,9 +212,11 @@ run-config defaults per instrument.
   mapping), force a denser catalog, or use a relative method.
 - *"method 'broeg' needs a common-star ensemble but the field drifts"* —
   non-sidereal night: use `zeropoint` or `selfcal`.
-- *"star subtraction currently supports tracked fields only"* — same
-  situation with `[subtract] enabled`: disable it (or wait for the
-  strip-mosaic template, DESIGN.md §12.5).
+- *"median footprint overlap is N frame(s) < [subtract] min_dwell"* — the
+  field drifts too fast for a clean template (a fast NEO crossing the FOV
+  in a handful of frames): disable `[subtract]` and rely on the
+  `CONTAMINATED` flags, or lower `min_dwell` if you accept a shallower
+  template.
 - *"only N usable kernel stamps"* — the field is too sparse for the kernel
   fit: lower `[subtract] spatial_order` (0 = one kernel for the whole
   frame) or `min_stamps`.

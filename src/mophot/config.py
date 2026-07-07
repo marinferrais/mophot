@@ -69,15 +69,17 @@ class SubtractConfig:
 
     Builds a target-masked template from all frames (starsub port), PSF-matches
     it to each frame and subtracts, so targets passing over field stars stay
-    measurable. Tracked fields only for now; drifting fields decline loudly
-    (strip-mosaic templates are designed in §12.5, not yet implemented).
+    measurable. Works in both field regimes: a tracked field stacks onto the
+    reference frame's grid; a drifting field gets the strip-mosaic template
+    (union-footprint grid, chained flux scaling); ``min_dwell`` guards the
+    per-sky-pixel template depth either way.
     """
 
     enabled: bool = False
     backend: str = "alard"         # "alard" (PSF matching) or "naive" (scale only)
     mask_radius_fwhm: float = 3.0  # target mask radius in the stack (x FWHM)
     sigma: float = 3.0             # sigma-clipping of the template stack
-    scale_frames: bool = True      # flux-scale frames to the reference frame
+    scale_frames: bool = True      # flux-scale frames (ref-anchored / chained)
     min_scale_stars: int = 5       # fewer matched stars -> scale 1.0 + warning
     match_radius_px: float = 2.0   # star matching radius on the common grid
     max_stack_gb: float = 2.0      # larger cubes stack in row-bands (bounds RAM)

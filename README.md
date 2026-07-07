@@ -13,11 +13,11 @@ diagnostic plots and the frame-by-frame movie, and automatic bonus targets
 (known movers via SkyBoT, variable stars via AAVSO VSX). §17.6 has begun:
 the optional `subtract` step (the `phot_starsub` port) removes the field
 stars under a target that crosses them — template stacking + Alard–Lupton
-PSF matching, tracked fields. Everything is validated against synthetic
-injected truth; an env-gated golden-dataset harness guards real nights.
-See **[docs/pipeline.md](docs/pipeline.md)** for the user guide. Later
-(§17.6): the drifting-field strip-mosaic template, comet apertures,
-trail-PSF photometry.
+PSF matching, in both field regimes (a drifting field gets a strip-mosaic
+template over the union footprint, with chained flux scaling). Everything
+is validated against synthetic injected truth; an env-gated golden-dataset
+harness guards real nights. See **[docs/pipeline.md](docs/pipeline.md)**
+for the user guide. Later (§17.6): comet apertures, trail-PSF photometry.
 
 ## Installation
 

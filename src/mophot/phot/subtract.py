@@ -270,6 +270,81 @@ def flux_scale(ref_stars, stars, match_radius_px: float, min_stars: int):
     return float(med)
 
 
+def chain_flux_scales(stars_list, match_radius_px: float, min_stars: int):
+    """Global flux scales for a drifting field (DESIGN.md §12.5).
+
+    No single reference frame covers the strip, so frame-to-frame overlap
+    flux ratios are solved globally — the same graph problem
+    :func:`mophot.calib.ubercal.ubercal_solve` solves for zero points, run
+    on ``-2.5 log10(flux)`` where a frame's "zero point" is its throughput.
+    Smooth drift keeps consecutive frames overlapping, which keeps the
+    star-frame graph connected across the night.
+
+    ``stars_list[k]`` is frame k's ``(xy on the common grid, flux)``
+    detection tuple (targets already excluded upstream). Detections are
+    chained into global stars by grid position (first-seen anchor); stars
+    seen in >= 2 frames tie the frames together.
+
+    Returns ``(scales, n_used)``: the multiplier that brings each frame to
+    common units (geometric mean ~1) and the number of surviving
+    cross-matched observations per frame; ``scales`` is NaN where a frame
+    has fewer than ``min_stars`` of them.
+    """
+    from scipy.spatial import cKDTree
+
+    from ..calib.ubercal import ubercal_solve
+
+    n = len(stars_list)
+    gxy: list[np.ndarray] = []            # first-seen global positions
+    obs_f: list[np.ndarray] = []
+    obs_s: list[np.ndarray] = []
+    obs_m: list[np.ndarray] = []
+    for k, (xy, flux) in enumerate(stars_list):
+        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+        flux = np.asarray(flux, dtype=float)
+        good = np.isfinite(flux) & (flux > 0)
+        xy, flux = xy[good], flux[good]
+        if len(xy) == 0:
+            continue
+        ids = np.full(len(xy), -1, dtype=int)
+        if gxy:
+            dist, j = cKDTree(np.asarray(gxy)).query(xy, k=1)
+            matched = dist < match_radius_px
+            ids[matched] = j[matched]
+        for i in np.flatnonzero(ids < 0):
+            ids[i] = len(gxy)
+            gxy.append(xy[i])
+        obs_f.append(np.full(len(xy), k))
+        obs_s.append(ids)
+        obs_m.append(-2.5 * np.log10(flux))
+
+    scales = np.full(n, np.nan)
+    n_used = np.zeros(n, dtype=int)
+    if not gxy:
+        return scales, n_used
+    f_rows = np.concatenate(obs_f)
+    s_rows = np.concatenate(obs_s)
+    m_vals = np.concatenate(obs_m)
+
+    # singletons (incl. anything moving: a different grid position each
+    # frame) constrain nothing — drop them before the solve
+    counts = np.bincount(s_rows, minlength=len(gxy))
+    keep = counts[s_rows] >= 2
+    if not keep.any():
+        return scales, n_used
+    f_rows, s_rows, m_vals = f_rows[keep], s_rows[keep], m_vals[keep]
+    star_ids, s_rows = np.unique(s_rows, return_inverse=True)
+
+    _, zp_frame, keep_obs = ubercal_solve(
+        f_rows, s_rows, m_vals, np.ones(m_vals.size), len(star_ids), n)
+    n_used = np.bincount(f_rows[keep_obs], minlength=n)
+    # ZP_frame = -2.5 log10(throughput); the multiplier to common units is
+    # 1/throughput, and mean(ZP) = 0 fixes the geometric mean to ~1
+    scales = 10.0 ** (0.4 * zp_frame)
+    scales[n_used < min_stars] = np.nan
+    return scales, n_used
+
+
 def scale_stars(data: np.ndarray, avoid_xy: np.ndarray, r_excl: float,
                 fwhm: float):
     """Detections usable for flux scaling on a background-free grid frame:
