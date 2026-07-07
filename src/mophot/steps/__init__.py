@@ -8,7 +8,7 @@ step module contributes NAME/NEEDS/PRODUCTS/SECTIONS constants and a
 from __future__ import annotations
 
 from .base import Context, Step, StepError, execute, run_pipeline
-from . import calibrate, ingest, lightcurve, photometry, report, track
+from . import calibrate, ingest, lightcurve, photometry, report, subtract, track
 
 STEPS: dict[str, Step] = {
     module.NAME: Step(
@@ -20,7 +20,8 @@ STEPS: dict[str, Step] = {
         sections=tuple(module.SECTIONS),
         run=module.run,
     )
-    for module in (ingest, track, photometry, calibrate, lightcurve, report)
+    for module in (ingest, track, subtract, photometry, calibrate,
+                   lightcurve, report)
 }
 
 __all__ = ["Context", "STEPS", "Step", "StepError", "execute", "run_pipeline"]

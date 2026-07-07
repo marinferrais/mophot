@@ -10,7 +10,8 @@ import json
 
 from mophot.cli import main
 
-ALL_STEPS = ("ingest", "track", "photometry", "calibrate", "lightcurve", "report")
+ALL_STEPS = ("ingest", "track", "subtract", "photometry", "calibrate",
+             "lightcurve", "report")
 
 PRODUCTS = (
     "frames.ecsv",

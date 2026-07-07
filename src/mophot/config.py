@@ -64,6 +64,34 @@ class TrackConfig:
 
 
 @dataclass
+class SubtractConfig:
+    """Optional star subtraction between track and photometry (§12.5).
+
+    Builds a target-masked template from all frames (starsub port), PSF-matches
+    it to each frame and subtracts, so targets passing over field stars stay
+    measurable. Tracked fields only for now; drifting fields decline loudly
+    (strip-mosaic templates are designed in §12.5, not yet implemented).
+    """
+
+    enabled: bool = False
+    backend: str = "alard"         # "alard" (PSF matching) or "naive" (scale only)
+    mask_radius_fwhm: float = 3.0  # target mask radius in the stack (x FWHM)
+    sigma: float = 3.0             # sigma-clipping of the template stack
+    scale_frames: bool = True      # flux-scale frames to the reference frame
+    min_scale_stars: int = 5       # fewer matched stars -> scale 1.0 + warning
+    match_radius_px: float = 2.0   # star matching radius on the common grid
+    max_stack_gb: float = 2.0      # larger cubes stack in row-bands (bounds RAM)
+    kernel_size: int = 21          # matching kernel side, px (odd)
+    gauss_sigmas: list[float] = field(default_factory=lambda: [0.7, 1.5, 3.0])
+    gauss_orders: list[int] = field(default_factory=lambda: [4, 3, 2])
+    bkg_order: int = 1             # differential background polynomial order
+    spatial_order: int = 1         # kernel spatial variation across the field
+    n_stamps: int = 40             # kernel-fit stars
+    min_stamps: int = 5
+    min_dwell: int = 10            # frames overlapping each frame's footprint
+
+
+@dataclass
 class RelativeRadii:
     """FWHM-scaled aperture ladder: ``n`` radii from ``start`` to ``stop``."""
 
@@ -125,6 +153,7 @@ SECTIONS: dict[str, type] = {
     "paths": PathsConfig,
     "ingest": IngestConfig,
     "track": TrackConfig,
+    "subtract": SubtractConfig,
     "photometry": PhotometryConfig,
     "calibrate": CalibrateConfig,
     "lightcurve": LightcurveConfig,
@@ -141,6 +170,7 @@ class Config:
     targets: list[TargetConfig] = field(default_factory=lambda: [TargetConfig()])
     ingest: IngestConfig = field(default_factory=IngestConfig)
     track: TrackConfig = field(default_factory=TrackConfig)
+    subtract: SubtractConfig = field(default_factory=SubtractConfig)
     photometry: PhotometryConfig = field(default_factory=PhotometryConfig)
     calibrate: CalibrateConfig = field(default_factory=CalibrateConfig)
     lightcurve: LightcurveConfig = field(default_factory=LightcurveConfig)
@@ -446,6 +476,14 @@ id = ""                    # default: OBJECT header
 # skybot_maglimit = 20.0
 # vsx = false              # add known variable stars (AAVSO VSX) as targets
 # vsx_maglimit = 17.0
+
+[subtract]                 # optional star subtraction (targets crossing stars)
+# enabled = false
+# backend = "alard"        # "alard" (PSF matching) or "naive" (scale only)
+# mask_radius_fwhm = 3.0   # target mask radius in the template stack (x FWHM)
+# kernel_size = 21         # matching kernel side, px (odd)
+# spatial_order = 1        # kernel variation across the field (0 = constant)
+# n_stamps = 40            # kernel-fit stars
 
 [photometry]
 # relative_radii = { start = 0.1, stop = 5.0, n = 30 }

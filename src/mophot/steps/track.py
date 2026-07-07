@@ -173,6 +173,24 @@ def _discover_bonus_targets(ctx, frames, jds, observatory, existing):
     return found
 
 
+def _dwell_median(centers, fov_px_min, frames) -> int:
+    """Median number of frames whose field centre lies within half a FOV of
+    each frame's centre - i.e. sharing roughly >= 50% of its footprint. On a
+    tracked field this is simply the frame count; on a drifting field it is
+    the per-sky-position stack depth a template could reach (§12.5)."""
+    if not centers or not fov_px_min:
+        return len(frames)
+    pixscale = float(np.nanmedian(
+        np.asarray(frames["pixscale_arcsec"], dtype=float)))
+    if not np.isfinite(pixscale) or pixscale <= 0:
+        return len(centers)
+    xyz = np.asarray(SkyCoord(centers).cartesian.xyz)      # (3, n)
+    cos = np.clip(xyz.T @ xyz, -1.0, 1.0)
+    sep_arcsec = np.degrees(np.arccos(cos)) * 3600.0
+    dwell = (sep_arcsec < 0.5 * fov_px_min * pixscale).sum(axis=1)
+    return int(np.median(dwell))
+
+
 def run(ctx: Context) -> dict:
     cfg = ctx.config.track
     frames = ctx.store.read_table("frames.ecsv")
@@ -201,6 +219,8 @@ def run(ctx: Context) -> dict:
     n_refined = 0
     ref_center = None            # frame-0 field centre, for the drift metric
     drift_px = []
+    centers = []                 # per-frame centres, for the dwell metric
+    fov_px_min = None
     for i, frame in enumerate(frames):
         path = frame["file"]
         header = sanitize_wcs_header(fits.getheader(path))
@@ -211,8 +231,11 @@ def run(ctx: Context) -> dict:
         # field drift (§4.2): where the first frame's centre lands in this
         # frame's pixels — this is what decides tracked vs drifting handling
         if nx and ny:
+            center = wcs.pixel_to_world(nx / 2.0, ny / 2.0)
+            centers.append(center)
+            fov_px_min = min(nx, ny) if fov_px_min is None else fov_px_min
             if ref_center is None:
-                ref_center = wcs.pixel_to_world(nx / 2.0, ny / 2.0)
+                ref_center = center
             cx, cy = (float(v) for v in wcs.world_to_pixel(ref_center))
             drift_px.append(float(np.hypot(cx - nx / 2.0, cy - ny / 2.0)))
         fwhm = float(frame["fwhm_px"])
@@ -267,9 +290,15 @@ def run(ctx: Context) -> dict:
     ctx.store.set_manifest_key("field_drift_px", round(field_drift, 2))
     log.info("field drift over the night: %.1f px", field_drift)
 
+    # dwell (§12.5): frames sharing each frame's footprint (>~50% overlap) —
+    # the per-sky-position template depth available to the subtract step
+    dwell_median = _dwell_median(centers, fov_px_min, frames)
+    ctx.store.set_manifest_key("dwell_median", dwell_median)
+
     metrics = {"n_targets": len(targets), "n_frames": len(frames),
                "n_bonus": sum(o != "config" for _, o, *_ in targets),
-               "field_drift_px": round(field_drift, 2)}
+               "field_drift_px": round(field_drift, 2),
+               "dwell_median": dwell_median}
     for slug, origin, t, designation, tr in targets:
         sel = track["target"] == slug
         rate = float(np.nanmedian(np.hypot(

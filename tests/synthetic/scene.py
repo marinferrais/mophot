@@ -103,6 +103,8 @@ def make_night(
     variable_star=False,
     variable_amp=0.10,
     variable_period_frames=5.0,
+    encounter_frame=None,        # place a star ON the track at this frame index
+    encounter_flux=6.0e4,        # (may be fractional); the subtract-step case
     transparency_amp=0.05,       # per-frame throughput variations
     field_drift_step=(0.0, 0.0),  # px/frame star drift (non-sidereal tracking)
     object_name="1997 NC1",
@@ -148,10 +150,18 @@ def make_night(
         if placed and np.min(np.hypot(*(np.array(placed) - cand).T)) < min_sep:
             continue
         placed.append(cand)
+    extras = {}
+    if encounter_frame is not None:
+        # a field star exactly where the target will be at ``encounter_frame``
+        placed.append(tgt0 + step * float(encounter_frame))
+        extras["encounter_star"] = len(placed) - 1
+        extras["encounter_frame"] = float(encounter_frame)
     star_xy = np.array(placed)
     sky_s = base_wcs.pixel_to_world(star_xy[:, 0], star_xy[:, 1])
     star_radec = np.column_stack([sky_s.ra.deg, sky_s.dec.deg])
-    star_flux = rng.uniform(2.0e4, 3.0e5, n_stars)
+    star_flux = rng.uniform(2.0e4, 3.0e5, len(placed))
+    if encounter_frame is not None:
+        star_flux[-1] = encounter_flux
 
     phase = 2 * np.pi * np.arange(n_frames)
     transparency = 1.0 + transparency_amp * np.sin(phase / n_frames * 3.0) \
@@ -172,7 +182,7 @@ def make_night(
         target_xy[i] = (tx, ty)
 
         img = np.full(shape, background, dtype=float)
-        for k in range(n_stars):
+        for k in range(len(star_flux)):
             flux_k = vflux[i] if (variable_star and k == 0) else star_flux[k]
             img += transparency[i] * _gaussian(shape, sx[k], sy[k], flux_k, sigma)
         img += transparency[i] * _gaussian(shape, tx, ty, tflux[i], sigma)
@@ -204,7 +214,7 @@ def make_night(
         target_xy=target_xy, target_flux=tflux, target_radec=target_radec,
         variable_index=0 if variable_star else None, variable_flux=vflux,
         variable_radec=var_radec, fwhm_px=fwhm_px, background=background,
-        field_drift_step=tuple(drift),
+        field_drift_step=tuple(drift), extras=extras,
     )
 
 

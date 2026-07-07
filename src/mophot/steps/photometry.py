@@ -27,7 +27,7 @@ from .base import Context, StepError
 from .ingest import sanitize_wcs_header
 
 NAME = "photometry"
-NEEDS = ("ingest", "track")
+NEEDS = ("ingest", "track", "subtract")
 PRODUCTS = ("phot/targets.ecsv", "phot/sources.npz")
 SECTIONS = ("photometry",)
 
@@ -74,13 +74,21 @@ def reference_aperture(config):
 def _measure_one(args):
     """Worker: measure one frame (field sources + every target). Pure data in
     and out so it survives pickling into a process pool on Windows."""
-    (path, fwhm, radii_px, trail_mode, targets, params_dict) = args
+    (path, sub_path, fwhm, radii_px, trail_mode, targets, sub_slugs, ref_ap,
+     params_dict) = args
     params = NoiseParams(**params_dict)
 
     with fits.open(path, memmap=False) as hdul:
         data = np.asarray(hdul[0].data, dtype=np.float32)
         header = sanitize_wcs_header(hdul[0].header)
     wcs = WCS(header)
+
+    # star-subtracted difference image (§12.5): moving targets are measured
+    # there, detections and comparison stars stay on the original frame
+    data_sub = None
+    if sub_path and sub_slugs:
+        with fits.open(sub_path, memmap=False) as hdul:
+            data_sub = np.asarray(hdul[0].data, dtype=np.float32)
 
     coords, peaks, _ = detect.detect_sources(data)
     if len(coords):
@@ -119,33 +127,51 @@ def _measure_one(args):
 
         trailed = (trail_mode == "on" and tgt["trail_px"] > 0) or (
             trail_mode == "auto" and tgt["trail_px"] > TRAIL_MIN_FWHM * fwhm)
-        if not tgt["in_fov"]:
-            tflux = np.full(len(radii_px), np.nan)
-            tsky, kind, valid = np.nan, "circle", False
-        elif trailed:
-            # shift the trail endpoints onto the (possibly refined) centre
-            mid = np.array([(tgt["x0"] + tgt["x1"]) / 2, (tgt["y0"] + tgt["y1"]) / 2])
-            p0 = np.array([tgt["x0"], tgt["y0"]]) + (np.asarray(xy) - mid)
-            p1 = np.array([tgt["x1"], tgt["y1"]]) + (np.asarray(xy) - mid)
-            tflux, tsky = stadium_photometry(
-                data, p0, p1, radii_px, ANNULUS_OUT_FWHM, fwhm,
+        # shift the trail endpoints onto the (possibly refined) centre
+        mid = np.array([(tgt["x0"] + tgt["x1"]) / 2, (tgt["y0"] + tgt["y1"]) / 2])
+        p0 = np.array([tgt["x0"], tgt["y0"]]) + (np.asarray(xy) - mid)
+        p1 = np.array([tgt["x1"], tgt["y1"]]) + (np.asarray(xy) - mid)
+
+        def _forced(img):
+            if not tgt["in_fov"]:
+                return np.full(len(radii_px), np.nan), np.nan, "circle", False
+            if trailed:
+                f, s = stadium_photometry(
+                    img, p0, p1, radii_px, ANNULUS_OUT_FWHM, fwhm,
+                    sources_xy=coords, mask_radius=CONTAM_FWHM * fwhm)
+                return f, s, "capsule", bool(np.isfinite(f).any())
+            f, s = detect.measure_forced_circle(
+                img, xy, radii_px, ANNULUS_OUT_FWHM, fwhm,
                 sources_xy=coords, mask_radius=CONTAM_FWHM * fwhm)
-            kind, valid = "capsule", bool(np.isfinite(tflux).any())
-        else:
-            tflux, tsky = detect.measure_forced_circle(
-                data, xy, radii_px, ANNULUS_OUT_FWHM, fwhm,
-                sources_xy=coords, mask_radius=CONTAM_FWHM * fwhm)
-            kind, valid = "circle", bool(np.isfinite(tflux).any())
+            return f, s, "circle", bool(np.isfinite(f).any())
+
+        oflux, osky, kind, valid = _forced(data)
+        tflux = oflux
+        subtracted = False
+        flux_orig = flux_err_orig = np.nan
+        if data_sub is not None and tgt["target"] in sub_slugs and tgt["in_fov"]:
+            tflux, _, kind, valid = _forced(data_sub)
+            subtracted = True
+            with np.errstate(invalid="ignore"):
+                oerr = np.abs(oflux) * np.sqrt(ccd_relative_variance(
+                    np.abs(oflux), n_pix, n_ann,
+                    osky if np.isfinite(osky) else 0.0, params))
+            flux_orig = float(oflux[ref_ap])
+            flux_err_orig = float(oerr[ref_ap])
 
         contaminated = bool(np.any(
             (dist < CONTAM_FWHM * fwhm) & (dist > SELF_MATCH_FWHM * fwhm)))
+        # noise always uses the original sky level: subtraction removes the
+        # sky pedestal (and the star), not their Poisson noise
         with np.errstate(invalid="ignore"):
             terr = np.abs(tflux) * np.sqrt(ccd_relative_variance(
-                np.abs(tflux), n_pix, n_ann, tsky if np.isfinite(tsky) else 0.0,
-                params))
+                np.abs(tflux), n_pix, n_ann,
+                osky if np.isfinite(osky) else 0.0, params))
         target_rows.append({
-            "target": tgt["target"], "file": path, "sky": float(tsky),
+            "target": tgt["target"], "file": path, "sky": float(osky),
             "aperture_kind": kind, "valid": valid, "contaminated": contaminated,
+            "subtracted": subtracted, "flux_orig": flux_orig,
+            "flux_err_orig": flux_err_orig,
             "x_used": float(xy[0]), "y_used": float(xy[1]),
             "refined": bool(tgt["refined"]),
             "flux": tflux, "flux_err": terr,
@@ -172,6 +198,13 @@ def run(ctx: Context) -> dict:
     if trail_mode not in ("auto", "on", "off"):
         raise StepError(f"[photometry] trail must be auto|on|off, not {trail_mode!r}")
 
+    # the subtract step's manifest record says which targets are measured on
+    # the difference images (frames.ecsv carries the per-frame file_sub)
+    sub_info = manifest.get("subtract", {})
+    sub_slugs = (frozenset(s for s, ok in sub_info.get("targets", {}).items()
+                           if ok) if sub_info.get("enabled") else frozenset())
+    ref_ap = reference_aperture(ctx.config)
+
     jobs = []
     for frame in frames:
         fwhm = float(frame["fwhm_px"])
@@ -183,8 +216,12 @@ def run(ctx: Context) -> dict:
               "in_fov", "x_refined", "y_refined", "refined")}
             for row in rows
         ]
-        jobs.append((frame["file"], fwhm, radii_px, trail_mode, targets,
-                     params_dict))
+        sub_path = ""
+        if sub_slugs and "file_sub" in frames.colnames:
+            s = str(frame["file_sub"])
+            sub_path = s if s and s != "--" else ""
+        jobs.append((frame["file"], sub_path, fwhm, radii_px, trail_mode,
+                     targets, sub_slugs, ref_ap, params_dict))
 
     n_jobs = max(1, int(ctx.config.photometry.n_jobs))
     if n_jobs > 1:
@@ -213,7 +250,8 @@ def run(ctx: Context) -> dict:
     for r in results:
         for tgt in r["targets"]:
             row = {k: tgt[k] for k in ("target", "file", "sky", "aperture_kind",
-                                       "valid", "contaminated", "x_used",
+                                       "valid", "contaminated", "subtracted",
+                                       "flux_orig", "flux_err_orig", "x_used",
                                        "y_used", "refined")}
             for a in range(n_ap):
                 row[f"flux_{a}"] = float(tgt["flux"][a])
@@ -241,9 +279,13 @@ def run(ctx: Context) -> dict:
                           config_hash=cfg_hash, inputs=["frames.ecsv"])
 
     n_contam = int(sum(t["contaminated"] for r in results for t in r["targets"]))
-    return {
+    metrics = {
         "n_frames": len(results),
         "n_apertures": n_ap,
         "median_n_detected": int(np.median([len(r["xy"]) for r in results])),
         "n_contaminated": n_contam,
     }
+    n_sub = int(sum(t["subtracted"] for r in results for t in r["targets"]))
+    if n_sub:
+        metrics["n_on_diff"] = n_sub
+    return metrics

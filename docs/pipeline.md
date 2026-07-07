@@ -37,6 +37,7 @@ staleness), `--no-plots` / `--no-video`, `--obs-config FILE`, `--no-log`.
 |---|---|---|---|
 | 1 `ingest` | FITS headers + pixels | `frames.ecsv` (times, band, airmass, WCS validity, FWHM, background, QC rejects + quality weights) | cheap |
 | 2 `track` | headers, Horizons/positions | `track.ecsv` (frame × target: RA/Dec, x/y, rates, trail endpoints, in-FOV) | cheap (cached queries) |
+| 2b `subtract` *(optional, off by default)* | pixels, `track.ecsv` | `subtract/template.fits`, per-frame difference images + `file_sub` in `frames.ecsv` | expensive (image work) |
 | 3 `photometry` | pixels | `phot/sources.npz` (every detection × full aperture ladder), `phot/targets.ecsv` (forced target photometry) | **expensive** (`[photometry] n_jobs` parallelises) |
 | 4 `calibrate` | tables only | `calib/`: comps census, catalog, per-frame zero points, comp matrix, control stars | seconds |
 | 5 `lightcurve` | tables only | `lightcurves/<slug>.ecsv` + control QC + exports | seconds |
@@ -89,9 +90,10 @@ errors.
 Nothing is silently dropped: points carry `flags` (strings) and
 `flag_bits` (bitmask): `INVALID` 1, `CONTAMINATED` 2, `LOW_SNR` 4,
 `HIGH_AIRMASS` 8, `BAD_FWHM` 16, `POOR_ZP` 32, `TRAILED` 64,
-`REFINED_CENTROID` 128. `HIGH_AIRMASS`/`BAD_FWHM` thresholds come from
-`[ingest] max_airmass` / `max_fwhm_factor` (0 = off); `LOW_SNR`/`POOR_ZP`
-from `[lightcurve] snr_min` / `max_zp_err`.
+`REFINED_CENTROID` 128, `SUBTRACTED` 256 (a would-be-contaminated point
+rescued by star subtraction — see below). `HIGH_AIRMASS`/`BAD_FWHM`
+thresholds come from `[ingest] max_airmass` / `max_fwhm_factor` (0 = off);
+`LOW_SNR`/`POOR_ZP` from `[lightcurve] snr_min` / `max_zp_err`.
 
 Each target also gets a **control star** — a comparison of similar
 brightness reduced exactly like the target (`lightcurves/<slug>.control.ecsv`).
@@ -123,6 +125,43 @@ Duplicates of configured targets are skipped. Discovery of *unknown*
 movers is out of scope. Every target's track is excluded from ensembles by
 construction (`near_target`), so a variable star can never contaminate its
 own calibration.
+
+## Star subtraction (optional)
+
+When a target crosses field stars during the night, its aperture photometry
+is poisoned for those frames (`CONTAMINATED`). Enable the `subtract` step to
+remove the stars instead of just flagging:
+
+```toml
+[subtract]
+enabled = true
+```
+
+The step builds one deep, **target-masked**, background-free template of the
+field from all good frames (flux-scaled, sigma-clipped, quality-weighted),
+PSF-matches it to each frame (Alard–Lupton; `backend = "naive"` for
+scale-only) and subtracts. Moving targets are then force-photometered on the
+difference images — where the crossed star is gone — while detections,
+comparison stars and zero points keep coming from the original frames. The
+template is reprojected onto each frame's own pixel grid, so the target's
+pixels are never resampled.
+
+Details worth knowing:
+
+- **Tracked fields only** for now; a drifting (non-sidereal) field declines
+  loudly (the strip-mosaic template of DESIGN.md §12.5 is a later phase).
+- A target that barely moves on the sky (a fixed variable star) would punch
+  a permanent hole in the template — it stays in the template and keeps its
+  original-frame photometry automatically.
+- Rescued points are flagged `SUBTRACTED` instead of `CONTAMINATED` and
+  count as clean; `phot/targets.ecsv` keeps the contaminated original
+  measurement in `flux_orig` for comparison.
+- Per-frame diagnostics land in `frames.ecsv`: `kernel_sum` (photometric
+  scale template→frame, a transparency proxy), `diff_rms`, `sub_chi`
+  (~1 = stars subtracted to the noise).
+- Knobs: `mask_radius_fwhm`, `kernel_size`, `spatial_order` (kernel
+  variation across wide detectors), `n_stamps`, `max_stack_gb` (larger
+  nights stack in row bands to bound RAM).
 
 ## Exports
 
@@ -160,6 +199,12 @@ run-config defaults per instrument.
   mapping), force a denser catalog, or use a relative method.
 - *"method 'broeg' needs a common-star ensemble but the field drifts"* —
   non-sidereal night: use `zeropoint` or `selfcal`.
+- *"star subtraction currently supports tracked fields only"* — same
+  situation with `[subtract] enabled`: disable it (or wait for the
+  strip-mosaic template, DESIGN.md §12.5).
+- *"only N usable kernel stamps"* — the field is too sparse for the kernel
+  fit: lower `[subtract] spatial_order` (0 = one kernel for the whole
+  frame) or `min_stamps`.
 - *"every frame was rejected"* — read `frames.ecsv`'s `reject_reason`
   column (bad WCS, too few stars, insane FWHM).
 - A step keeps re-running? `mophot status work/` shows each step's config

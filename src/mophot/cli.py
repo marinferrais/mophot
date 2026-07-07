@@ -14,7 +14,8 @@ from . import __version__
 from .config import TEMPLATE, Config, to_toml
 from .store import LOG_NAME, MANIFEST_NAME, RESOLVED_CONFIG_NAME, Store, summary_lines
 
-STEP_NAMES = ("ingest", "track", "photometry", "calibrate", "lightcurve", "report")
+STEP_NAMES = ("ingest", "track", "subtract", "photometry", "calibrate",
+              "lightcurve", "report")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,6 +81,7 @@ def _build_parser() -> argparse.ArgumentParser:
     step_help = {
         "ingest": "step 1: discover frames, header QC, frames table",
         "track": "step 2: target track, trail vectors, predicted mags",
+        "subtract": "step 2b (optional): star-subtracted difference images",
         "photometry": "step 3: detection + multi-aperture + forced target photometry",
         "calibrate": "step 4: ensemble/catalog calibration, zero points",
         "lightcurve": "step 5: assemble lightcurve, flags, exports",

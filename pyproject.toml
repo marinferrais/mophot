@@ -16,6 +16,7 @@ dependencies = [
     "scipy>=1.11",
     "eloy>=0.0.11b0",
     "matplotlib>=3.7",
+    "reproject>=0.13",
 ]
 
 [project.optional-dependencies]

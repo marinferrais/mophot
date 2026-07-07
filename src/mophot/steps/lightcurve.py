@@ -37,6 +37,7 @@ RED_NOISE_WINDOW_D = 0.05     # detrend window for the Pont beta (days)
 FLAG_BITS = {
     "INVALID": 1, "CONTAMINATED": 2, "LOW_SNR": 4, "HIGH_AIRMASS": 8,
     "BAD_FWHM": 16, "POOR_ZP": 32, "TRAILED": 64, "REFINED_CENTROID": 128,
+    "SUBTRACTED": 256,
 }
 
 _SOLVERS = {
@@ -132,6 +133,13 @@ def run(ctx: Context) -> dict:
         valid[idx] = np.asarray(rows["valid"], dtype=bool)
         contaminated = np.zeros(n_time, dtype=bool)
         contaminated[idx] = np.asarray(rows["contaminated"], dtype=bool)
+        subtracted = np.zeros(n_time, dtype=bool)
+        if "subtracted" in rows.colnames:
+            subtracted[idx] = np.asarray(rows["subtracted"], dtype=bool)
+        # a contaminated point measured on the star-subtracted image is
+        # rescued: the offending star is gone from under the aperture (§12.5)
+        rescued = contaminated & subtracted
+        contaminated &= ~subtracted
         trailed = np.zeros(n_time, dtype=bool)
         trailed[idx] = np.asarray(rows["aperture_kind"]) == "capsule"
         refined = np.zeros(n_time, dtype=bool)
@@ -188,6 +196,8 @@ def run(ctx: Context) -> dict:
                 f.append("INVALID")
             if contaminated[i]:
                 f.append("CONTAMINATED")
+            if rescued[i]:
+                f.append("SUBTRACTED")
             if np.isfinite(snr[i]) and snr[i] < cfg.snr_min:
                 f.append("LOW_SNR")
             if ctx.config.ingest.max_airmass and \

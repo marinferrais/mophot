@@ -10,10 +10,13 @@ feature-complete: multi-target runs, the full §5 method matrix — `broeg`,
 catalog calibration with on-disk query caches, control-star QC, the full
 flag set, per-target exports (`.rst`, ALCDEF v2, `.npz`), per-target
 diagnostic plots and the frame-by-frame movie, and automatic bonus targets
-(known movers via SkyBoT, variable stars via AAVSO VSX). Everything is
-validated against synthetic injected truth; an env-gated golden-dataset
-harness guards real nights. See **[docs/pipeline.md](docs/pipeline.md)**
-for the user guide. Later (§17.6): starsub absorption, comet apertures,
+(known movers via SkyBoT, variable stars via AAVSO VSX). §17.6 has begun:
+the optional `subtract` step (the `phot_starsub` port) removes the field
+stars under a target that crosses them — template stacking + Alard–Lupton
+PSF matching, tracked fields. Everything is validated against synthetic
+injected truth; an env-gated golden-dataset harness guards real nights.
+See **[docs/pipeline.md](docs/pipeline.md)** for the user guide. Later
+(§17.6): the drifting-field strip-mosaic template, comet apertures,
 trail-PSF photometry.
 
 ## Installation
@@ -41,7 +44,7 @@ mophot init-config night.toml        # write a template config, then edit [paths
 mophot run night.toml                # all steps (skips fresh ones)
 mophot run night.toml --from calibrate
 mophot run night.toml --force        # ignore staleness, redo everything
-mophot ingest|track|photometry|calibrate|lightcurve|report night.toml
+mophot ingest|track|subtract|photometry|calibrate|lightcurve|report night.toml
 mophot status work/                  # step states + key metrics
 ```
 
