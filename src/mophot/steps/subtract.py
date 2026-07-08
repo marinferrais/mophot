@@ -465,6 +465,8 @@ _REG: dict = {}
 
 def _init_register(grid_wcs, shape, cfg, avoid_xy, r_excl, fwhm_med,
                    ref_stars, cache_dir, subgrid):
+    from ..logs import quiet_dependency_warnings
+    quiet_dependency_warnings()          # worker inherits the console's stderr
     _REG.clear()
     _REG.update(grid_wcs=grid_wcs, shape=shape, cfg=cfg, avoid_xy=avoid_xy,
                 r_excl=r_excl, fwhm_med=fwhm_med, ref_stars=ref_stars,
@@ -600,6 +602,8 @@ _SUB: dict = {}
 
 def _init_subtract(template, grid_wcs, stamps_world, cfg, gain, tmpl_median,
                    subtract_dir):
+    from ..logs import quiet_dependency_warnings
+    quiet_dependency_warnings()          # worker inherits the console's stderr
     _SUB.clear()
     _SUB.update(template=template, grid_wcs=grid_wcs, stamps_world=stamps_world,
                 gain=gain, tmpl_median=tmpl_median,

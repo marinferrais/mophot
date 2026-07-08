@@ -88,7 +88,34 @@ def setup(log_file: Path | None, verbosity: int = 0) -> list[logging.Handler]:
     setattr(ch, _OWNED, True)
     logger.addHandler(ch)
     handlers.append(ch)
+
+    quiet_dependency_warnings()
     return handlers
+
+
+def quiet_dependency_warnings() -> None:
+    """Silence the non-actionable ``warnings.warn`` storms our dependencies
+    emit on real data — chiefly astropy's per-frame WCS header "fixups"
+    (``FITSFixedWarning``) when a telescope writes non-standard or deprecated
+    keywords, plus FITS card-verification and erfa date noise.
+
+    mophot's OWN warnings go through the logger (``logger.warning``), not
+    ``warnings.warn``, so they are untouched and still always shown. Only the
+    non-actionable fixup/date categories are filtered — ``AstropyUserWarning``
+    (below-horizon, NaN-in-data, ...) is deliberately left visible. This is
+    process-global and idempotent: the CLI calls it for the main process and
+    every worker pool calls it from its initializer, so parallel steps
+    (photometry, subtract) stay quiet too."""
+    import warnings
+
+    for module, name in (("astropy.wcs", "FITSFixedWarning"),
+                         ("astropy.io.fits.verify", "VerifyWarning"),
+                         ("erfa", "ErfaWarning")):
+        try:
+            category = getattr(__import__(module, fromlist=[name]), name)
+        except Exception:
+            continue
+        warnings.filterwarnings("ignore", category=category)
 
 
 def teardown(handlers: list[logging.Handler] | None = None) -> None:

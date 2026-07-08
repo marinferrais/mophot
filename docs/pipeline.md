@@ -31,6 +31,13 @@ Common flags: `-v`/`-vv` (console log level; warnings always shown),
 `--set section.key=value` (repeatable config override), `--force` (ignore
 staleness), `--no-plots` / `--no-video`, `--obs-config FILE`, `--no-log`.
 
+mophot's own warnings always reach the console, but the non-actionable
+`warnings.warn` noise its dependencies emit on real data — chiefly astropy's
+per-frame WCS header "fixups" (`FITSFixedWarning`) when a telescope writes
+non-standard or deprecated keywords — is filtered so it does not drown them,
+in the worker processes too. Genuinely informative astropy warnings
+(`AstropyUserWarning`) are left visible.
+
 ## The six steps and their products
 
 | step | reads | writes | re-run cost |

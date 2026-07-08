@@ -83,6 +83,14 @@ def reference_aperture(config):
     return int(np.argmin(np.abs(np.linspace(rr.start, rr.stop, rr.n) - 1.5)))
 
 
+def _quiet_worker():
+    """Pool initializer: silence dependency warning storms in each worker
+    process (they inherit the parent's stderr, so their astropy WCS fixups
+    would flood the console just as the main process's would)."""
+    from ..logs import quiet_dependency_warnings
+    quiet_dependency_warnings()
+
+
 def _measure_one(args):
     """Worker: measure one frame (field sources + every target). Pure data in
     and out so it survives pickling into a process pool on Windows."""
@@ -249,7 +257,8 @@ def run(ctx: Context) -> dict:
 
     n_jobs = max(1, int(ctx.config.photometry.n_jobs))
     if n_jobs > 1:
-        with ProcessPoolExecutor(max_workers=n_jobs) as pool:
+        with ProcessPoolExecutor(max_workers=n_jobs,
+                                 initializer=_quiet_worker) as pool:
             results = list(pool.map(_measure_one, jobs))
     else:
         results = [_measure_one(job) for job in jobs]
