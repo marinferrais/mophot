@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Bundle, Curve, instrumental_target, make_control, \
-    min_aperture_mask
+from .base import Bundle, Curve, aperture_mask, instrumental_target, \
+    make_control
 
 
 def solve(bundle: Bundle) -> Curve:
-    ap_ok = min_aperture_mask(bundle.radii_px, bundle.min_aperture_px)
+    ap_ok = aperture_mask(bundle.radii_px, bundle.min_aperture_px,
+                          bundle.forced_ap)
     ap = bundle.ref_ap
     if not ap_ok[ap] and ap_ok.any():
         ap = int(np.where(ap_ok)[0][0])

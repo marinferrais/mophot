@@ -78,6 +78,34 @@ colour coefficient; `zp_robust` uses a per-frame median instead of the
 weighted mean (kills single-star "sawtooth"); `reject_variable_comps`
 drops ensemble stars with a high variability index.
 
+## Comet and extended-source photometry
+
+A star (or a bare asteroid nucleus) is a point source, so the default
+aperture ladder scales with the seeing — radii in multiples of each frame's
+FWHM. A **comet coma is extended**: the flux inside an aperture depends on
+the aperture radius, so an FWHM-scaled aperture that breathes with the
+seeing measures a seeing-correlated magnitude. Comet photometry instead
+fixes the aperture to a **physical on-sky size**:
+
+```toml
+[photometry]
+fixed_aperture_arcsec = [4, 6, 8, 10, 12, 15]  # ladder in arcsec, not FWHM
+
+[lightcurve]
+aperture_arcsec = 10.0     # report at this radius (nearest rung), no scatter search
+```
+
+`fixed_aperture_arcsec` measures the ladder at fixed on-sky radii (converted
+to pixels with each frame's WCS pixel scale — independent of the seeing),
+and `aperture_arcsec` **forces** the reported aperture to the nearest rung
+instead of minimising point-to-point scatter. Forcing matters because
+scatter-minimisation would pick the highest-SNR (smallest) aperture and drop
+coma flux inconsistently; a comet magnitude is only meaningful at a stated
+aperture. The lightcurve gains an `aperture_arcsec` column and the chosen
+aperture is recorded in the table metadata (`forced_aperture_arcsec`). All
+four methods honour the forced aperture. (`fixed_aperture_px` still exists
+for a fixed *pixel* ladder; set only one of the two.)
+
 ## Errors and flags
 
 Two error columns, kept separate end to end (§13): `err_pho` is the

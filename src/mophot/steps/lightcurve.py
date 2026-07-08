@@ -96,13 +96,27 @@ def run(ctx: Context) -> dict:
     fwhm = np.asarray(frames["fwhm_px"], dtype=float)
     airmass = np.asarray(frames["airmass"], dtype=float)
     exptime = np.asarray(frames["exptime"], dtype=float)
-    radii_px = ladder_px(ctx.config, fwhm)
+    pixscale = np.asarray(frames["pixscale_arcsec"], dtype=float)
+    pix_med = float(np.nanmedian(pixscale))
+    pixscale = np.where(np.isfinite(pixscale), pixscale,
+                        pix_med if np.isfinite(pix_med) else 1.0)
+    radii_px = ladder_px(ctx.config, fwhm, pixscale)
     scint = scintillation_rms(params.diameter_cm, airmass,
                               params.elevation_m, exptime)
 
     cfg = ctx.config.lightcurve
     cfg_hash = config_hash(ctx.config, SECTIONS)
     med_fwhm = float(np.nanmedian(fwhm))
+
+    # comet mode (§12.2): force the reported aperture nearest the requested
+    # on-sky radius instead of minimising scatter over the ladder
+    forced_ap = None
+    if cfg.aperture_arcsec > 0:
+        radii_arcsec = np.nanmedian(radii_px * pixscale[None, :], axis=1)
+        forced_ap = int(np.argmin(np.abs(radii_arcsec - cfg.aperture_arcsec)))
+        log.info("forcing the reported aperture to %.2f arcsec "
+                 "(rung %d = %.2f arcsec)", cfg.aperture_arcsec, forced_ap,
+                 radii_arcsec[forced_ap])
 
     # every tracked target, discovered bonus objects included; the manifest
     # map carries {slug: {origin, id}} from the track step
@@ -164,6 +178,7 @@ def run(ctx: Context) -> dict:
             zp=zp_cube, zp_err=zp_err_cube, color_coeff=color_coeff,
             target_color=target_color, scint=scint, params=params,
             min_aperture_px=cfg.min_aperture_px, control=control,
+            forced_ap=forced_ap,
         )
         curve = _SOLVERS[method](bundle)
         clean = np.isfinite(curve.mag) & ~contaminated & valid
@@ -230,6 +245,7 @@ def run(ctx: Context) -> dict:
             "flags": flags, "flag_bits": flag_bits,
             "aperture_px": radii_px[curve.best_ap],
             "aperture_fwhm": radii_px[curve.best_ap] / fwhm,
+            "aperture_arcsec": radii_px[curve.best_ap] * pixscale,
         })
         scatter_mmag = round(pp * 1000.0, 2) if np.isfinite(pp) else None
         lc.meta.update({
@@ -242,6 +258,8 @@ def run(ctx: Context) -> dict:
             "scatter_mmag": scatter_mmag, "rescaled": rescaled,
             "beta": round(float(beta), 3), "sigma_red": float(sigma_red),
         })
+        if forced_ap is not None:
+            lc.meta["forced_aperture_arcsec"] = cfg.aperture_arcsec
         if "zp_single" in curve.extras:
             lc.meta["zp_single"] = round(float(curve.extras["zp_single"]), 4)
             lc.meta["zp_single_err"] = round(

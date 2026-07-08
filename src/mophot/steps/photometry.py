@@ -41,19 +41,29 @@ TRAIL_MIN_FWHM = 0.3          # auto mode: capsule when trail exceeds this x FWH
 SELF_MATCH_FWHM = 0.75        # a detection this close to the target IS the target
 
 
-def _ladder(config, fwhm):
-    """Pixel radii of the aperture ladder for one frame + the kind flag."""
+def _ladder(config, fwhm, pixscale):
+    """Pixel radii of the aperture ladder for one frame + the fixed flag.
+
+    Three mutually exclusive kinds: an FWHM-scaled ladder (asteroids, default),
+    a fixed-pixel ladder, or a fixed on-sky ladder in arcsec converted to
+    pixels with this frame's pixel scale (comet coma, §12.2)."""
     phot = config.photometry
+    if phot.fixed_aperture_arcsec:
+        return np.asarray(phot.fixed_aperture_arcsec, dtype=float) / pixscale, True
     if phot.fixed_aperture_px:
         return np.asarray(phot.fixed_aperture_px, dtype=float), True
     rr = phot.relative_radii
     return np.linspace(rr.start, rr.stop, rr.n) * fwhm, False
 
 
-def ladder_px(config, fwhm):
+def ladder_px(config, fwhm, pixscale):
     """``(n_ap, n_time)`` pixel radii of the ladder actually measured —
-    shared by calibrate/lightcurve so their geometry matches step 3's."""
+    shared by calibrate/lightcurve so their geometry matches step 3's.
+    ``fwhm`` and ``pixscale`` are per-frame ``(n_time,)`` arrays."""
     phot = config.photometry
+    if phot.fixed_aperture_arcsec:
+        arc = np.asarray(phot.fixed_aperture_arcsec, dtype=float)
+        return arc[:, None] / np.asarray(pixscale, dtype=float)[None, :]
     if phot.fixed_aperture_px:
         fixed = np.asarray(phot.fixed_aperture_px, dtype=float)
         return np.repeat(fixed[:, None], len(fwhm), axis=1)
@@ -63,8 +73,10 @@ def ladder_px(config, fwhm):
 
 def reference_aperture(config):
     """Index of the representative aperture: nearest 1.5 FWHM (the middle
-    one when a fixed pixel ladder is forced)."""
+    one when a fixed pixel/arcsec ladder is forced)."""
     phot = config.photometry
+    if phot.fixed_aperture_arcsec:
+        return len(phot.fixed_aperture_arcsec) // 2
     if phot.fixed_aperture_px:
         return len(phot.fixed_aperture_px) // 2
     rr = phot.relative_radii
@@ -197,6 +209,18 @@ def run(ctx: Context) -> dict:
     trail_mode = ctx.config.photometry.trail
     if trail_mode not in ("auto", "on", "off"):
         raise StepError(f"[photometry] trail must be auto|on|off, not {trail_mode!r}")
+    phot = ctx.config.photometry
+    if phot.fixed_aperture_px and phot.fixed_aperture_arcsec:
+        raise StepError("[photometry] set only one of fixed_aperture_px and "
+                        "fixed_aperture_arcsec")
+
+    # per-frame pixel scale for the arcsec ladder (median as the NaN fallback)
+    pixscale = np.asarray(frames["pixscale_arcsec"], dtype=float)
+    pix_med = float(np.nanmedian(pixscale))
+    if phot.fixed_aperture_arcsec and not np.isfinite(pix_med):
+        raise StepError("[photometry] fixed_aperture_arcsec needs a valid WCS "
+                        "pixel scale; none of the frames report one")
+    pixscale = np.where(np.isfinite(pixscale), pixscale, pix_med)
 
     # the subtract step's manifest record says which targets are measured on
     # the difference images (frames.ecsv carries the per-frame file_sub)
@@ -206,9 +230,9 @@ def run(ctx: Context) -> dict:
     ref_ap = reference_aperture(ctx.config)
 
     jobs = []
-    for frame in frames:
+    for fi, frame in enumerate(frames):
         fwhm = float(frame["fwhm_px"])
-        radii_px, fixed = _ladder(ctx.config, fwhm)
+        radii_px, fixed = _ladder(ctx.config, fwhm, float(pixscale[fi]))
         rows = track[track["file"] == frame["file"]]
         targets = [
             {key: row[key] for key in

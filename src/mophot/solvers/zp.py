@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Bundle, Curve, best_by_scatter, instrumental_target, \
-    make_control, min_aperture_mask
+from .base import Bundle, Curve, aperture_mask, best_by_scatter, \
+    instrumental_target, make_control
 from .broeg import solve as broeg_solve
 
 
@@ -44,7 +44,8 @@ def solve_zeropoint(bundle: Bundle) -> Curve:
     m_inst, m_err = instrumental_target(bundle)
     cal = _apply_zp(bundle, m_inst)
     ok = bundle.valid & ~bundle.contaminated
-    ap_ok = min_aperture_mask(bundle.radii_px, bundle.min_aperture_px)
+    ap_ok = aperture_mask(bundle.radii_px, bundle.min_aperture_px,
+                          bundle.forced_ap)
     best = best_by_scatter(cal, ok, ap_ok)
 
     mag = cal[best].copy()

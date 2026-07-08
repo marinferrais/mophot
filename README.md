@@ -16,8 +16,12 @@ stars under a target that crosses them — template stacking + Alard–Lupton
 PSF matching, in both field regimes (a drifting field gets a strip-mosaic
 template over the union footprint, with chained flux scaling). Everything
 is validated against synthetic injected truth; an env-gated golden-dataset
-harness guards real nights. See **[docs/pipeline.md](docs/pipeline.md)**
-for the user guide. Later (§17.6): comet apertures, trail-PSF photometry.
+harness guards real nights. Comets are supported through a fixed-arcsec
+aperture ladder (`[photometry] fixed_aperture_arcsec`) that holds the
+physical coma aperture steady as the seeing varies, with a forced reported
+aperture (`[lightcurve] aperture_arcsec`). See
+**[docs/pipeline.md](docs/pipeline.md)** for the user guide. Later (§17.6):
+trail-PSF photometry, non-sidereal star trails.
 
 ## Installation
 

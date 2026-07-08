@@ -107,6 +107,10 @@ class RelativeRadii:
 class PhotometryConfig:
     relative_radii: RelativeRadii = field(default_factory=RelativeRadii)
     fixed_aperture_px: list[float] = field(default_factory=list)  # non-empty -> fixed-pixel ladder
+    # non-empty -> fixed on-sky ladder (radii in arcsec, converted to px per
+    # frame via the WCS): comet coma photometry, whose physical aperture must
+    # not breathe with the seeing the way an FWHM-scaled one does
+    fixed_aperture_arcsec: list[float] = field(default_factory=list)
     trail: str = "auto"  # auto | on | off
     n_jobs: int = 1
 
@@ -127,6 +131,11 @@ class LightcurveConfig:
     rescale_errors: bool = True
     red_noise: bool = True
     min_aperture_px: float = 0.0   # optimal-aperture floor (0 = off)
+    # > 0 -> force the reported aperture nearest this radius (arcsec) instead
+    # of minimising scatter: comets report at a fixed physical aperture, and
+    # scatter-minimisation would pick the highest-SNR (smallest) rung and drop
+    # coma flux inconsistently
+    aperture_arcsec: float = 0.0
     snr_min: float = 5.0           # LOW_SNR flag below this
     max_zp_err: float = 0.05       # POOR_ZP flag above this (mag)
 
@@ -491,7 +500,8 @@ id = ""                    # default: OBJECT header
 
 [photometry]
 # relative_radii = { start = 0.1, stop = 5.0, n = 30 }
-# fixed_aperture_px = []   # non-empty -> fixed-pixel ladder
+# fixed_aperture_px = []       # non-empty -> fixed-pixel ladder
+# fixed_aperture_arcsec = []   # non-empty -> fixed on-sky ladder (comet coma)
 # trail = "auto"           # auto | on | off
 # n_jobs = 1
 
@@ -508,6 +518,7 @@ id = ""                    # default: OBJECT header
 # rescale_errors = true
 # red_noise = true
 # min_aperture_px = 0.0     # optimal-aperture floor (0 = off)
+# aperture_arcsec = 0.0     # > 0 -> force reported aperture at this radius (comet)
 # snr_min = 5.0             # LOW_SNR flag below this
 # max_zp_err = 0.05         # POOR_ZP flag above this (mag)
 

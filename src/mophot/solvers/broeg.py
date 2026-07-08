@@ -15,7 +15,7 @@ import numpy as np
 from eloy import flux as eloy_flux
 
 from ..noise import differential_error_budget
-from .base import Bundle, Curve, best_by_scatter, make_control, min_aperture_mask
+from .base import Bundle, Curve, aperture_mask, best_by_scatter, make_control
 
 
 def broeg_diff(bundle: Bundle):
@@ -36,7 +36,8 @@ def broeg_diff(bundle: Bundle):
         # eloy's weighting emits benign all-NaN-slice RuntimeWarnings
         warnings.simplefilter("ignore", RuntimeWarning)
         diffs, weights = eloy_flux.auto_diff(full, n_comp)
-        ap_ok = min_aperture_mask(bundle.radii_px, bundle.min_aperture_px)
+        ap_ok = aperture_mask(bundle.radii_px, bundle.min_aperture_px,
+                              bundle.forced_ap)
         idxs = np.where(ap_ok)[0]
         best = int(idxs[eloy_flux.optimal_flux(diffs[idxs][:, n_comp],
                                                method="stddiff")])
@@ -56,7 +57,10 @@ def solve(bundle: Bundle) -> Curve:
 
     n_pix = np.pi * bundle.radii_px[best] ** 2
     r_in = np.maximum(bundle.radii_px.max(axis=0), 5.0 * bundle.fwhm)
-    n_ann = np.maximum(np.pi * ((8.0 * bundle.fwhm) ** 2 - r_in ** 2), 1.0)
+    # keep the outer radius beyond a wide (comet) aperture so the annulus
+    # area stays positive (matches detect.annulus_radii's guard)
+    r_out = np.maximum(8.0 * bundle.fwhm, r_in + 3.0 * bundle.fwhm)
+    n_ann = np.maximum(np.pi * (r_out ** 2 - r_in ** 2), 1.0)
     w = np.asarray(weights[best][:n_comp], dtype=float)
     rel, _terms = differential_error_budget(
         bundle.tgt_flux[best], bundle.tgt_sky, bundle.comp_flux[best],

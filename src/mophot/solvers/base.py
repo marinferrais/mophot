@@ -43,6 +43,7 @@ class Bundle:
     scint: np.ndarray             # (n_time,) fractional scintillation rms
     params: NoiseParams
     min_aperture_px: float = 0.0
+    forced_ap: int | None = None  # comet mode: pin this rung, no scatter search
     control: dict | None = None   # {matrix_col, m_inst, catalog_mag, kind, ...}
 
 
@@ -73,6 +74,19 @@ def min_aperture_mask(radii_px, min_aperture_px):
         return np.ones(med.shape, dtype=bool)
     mask = med >= min_aperture_px
     return mask if mask.any() else np.ones(med.shape, dtype=bool)
+
+
+def aperture_mask(radii_px, min_aperture_px, forced_ap=None):
+    """Which apertures a solver may choose among. One-hot at ``forced_ap``
+    (comet mode — the reported aperture is pinned, so every solver's
+    selection, scatter-min or ``ref_ap``, resolves to that single rung);
+    otherwise every rung meeting the ``min_aperture_px`` floor."""
+    if forced_ap is not None:
+        n_ap = np.asarray(radii_px).shape[0]
+        mask = np.zeros(n_ap, dtype=bool)
+        mask[int(forced_ap)] = True
+        return mask
+    return min_aperture_mask(radii_px, min_aperture_px)
 
 
 def best_by_scatter(cal_mag, ok, ap_ok):

@@ -27,6 +27,7 @@ from astropy.wcs import WCS
 
 PIXEL_SCALE = 1.0 / 3600.0     # deg/px (1 arcsec/px)
 GAIN = 1.1                     # e-/ADU, matches the I40 registry entry
+COMA_NUCLEUS_FRAC = 0.25       # fraction of a coma target's light in the nucleus
 
 
 @dataclass
@@ -105,6 +106,8 @@ def make_night(
     variable_period_frames=5.0,
     encounter_frame=None,        # place a star ON the track at this frame index
     encounter_flux=6.0e4,        # (may be fractional); the subtract-step case
+    seeing_amp=0.0,              # per-frame FWHM variation (fraction; comet case)
+    coma_sigma_px=None,          # extended coma width -> target is not a point source
     transparency_amp=0.05,       # per-frame throughput variations
     field_drift_step=(0.0, 0.0),  # px/frame star drift (non-sidereal tracking)
     object_name="1997 NC1",
@@ -166,6 +169,11 @@ def make_night(
     phase = 2 * np.pi * np.arange(n_frames)
     transparency = 1.0 + transparency_amp * np.sin(phase / n_frames * 3.0) \
         + rng.normal(0, transparency_amp / 5, n_frames)
+    # per-frame seeing: one smooth cycle about the nominal FWHM. Nothing writes
+    # a FWHM header, so ingest MEASURES this from the stars — an FWHM-scaled
+    # aperture then breathes with it, a fixed-arcsec one does not.
+    sigma_series = sigma * (1.0 + seeing_amp * np.sin(
+        2 * np.pi * np.arange(n_frames) / max(n_frames - 1, 1)))
     tflux = target_flux * (1.0 + target_amp * np.sin(phase / target_period_frames))
     vflux = None
     if variable_star:
@@ -181,11 +189,22 @@ def make_night(
         tx, ty = (float(v) for v in wcs_i.world_to_pixel(sky_t[i]))
         target_xy[i] = (tx, ty)
 
+        sig_i = float(sigma_series[i])
         img = np.full(shape, background, dtype=float)
         for k in range(len(star_flux)):
             flux_k = vflux[i] if (variable_star and k == 0) else star_flux[k]
-            img += transparency[i] * _gaussian(shape, sx[k], sy[k], flux_k, sigma)
-        img += transparency[i] * _gaussian(shape, tx, ty, tflux[i], sigma)
+            img += transparency[i] * _gaussian(shape, sx[k], sy[k], flux_k, sig_i)
+        if coma_sigma_px:
+            # nucleus (point, seeing-limited) + coma (broad, seeing added in
+            # quadrature): flux enclosed within R depends on R, so an aperture
+            # that grows with the seeing captures a seeing-dependent fraction
+            coma_sig = float(np.hypot(coma_sigma_px, sig_i))
+            img += transparency[i] * _gaussian(
+                shape, tx, ty, tflux[i] * COMA_NUCLEUS_FRAC, sig_i)
+            img += transparency[i] * _gaussian(
+                shape, tx, ty, tflux[i] * (1.0 - COMA_NUCLEUS_FRAC), coma_sig)
+        else:
+            img += transparency[i] * _gaussian(shape, tx, ty, tflux[i], sig_i)
         img += rng.normal(0, read_noise_adu, size=shape)
         img += rng.normal(0, np.sqrt(background / GAIN), size=shape)  # sky noise
 

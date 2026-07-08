@@ -20,6 +20,7 @@ DETECTION_THRESHOLD = 2.0     # detection threshold (eloy units)
 OPENING = 3                   # morphological opening (blend/noise suppression)
 SATURATED = 52000.0           # ADU; cutouts above this are excluded from the PSF
 ANNULUS_INNER_FWHM = 5.0      # background sampled outside the seeing disk
+ANNULUS_MIN_WIDTH_FWHM = 3.0  # a wide (comet) aperture still gets a real annulus
 
 
 def detect_sources(data, threshold=DETECTION_THRESHOLD, opening=OPENING):
@@ -71,9 +72,13 @@ def annulus_radii(radii_px, annulus_out_fwhm, fwhm):
     The inner radius is the larger of the widest aperture and
     ``ANNULUS_INNER_FWHM x FWHM``, so the background is always sampled
     outside the seeing disk (matters when a fixed pixel aperture is smaller
-    than the PSF in bad seeing)."""
+    than the PSF in bad seeing). The outer radius keeps at least
+    ``ANNULUS_MIN_WIDTH_FWHM x FWHM`` of width beyond the inner one, so a
+    wide fixed-arcsec (comet) aperture that exceeds ``annulus_out_fwhm x
+    FWHM`` still gets a real, non-inverted annulus."""
     r_in = max(float(np.max(radii_px)), ANNULUS_INNER_FWHM * fwhm)
-    return r_in, annulus_out_fwhm * fwhm
+    r_out = max(annulus_out_fwhm * fwhm, r_in + ANNULUS_MIN_WIDTH_FWHM * fwhm)
+    return r_in, r_out
 
 
 def measure_sources(data, coords, radii_px, annulus_out_fwhm, fwhm):

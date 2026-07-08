@@ -215,11 +215,14 @@ def run(ctx: Context) -> dict:
     params = _instrument(manifest)
     jds = np.asarray(frames["jd_mid"], dtype=float)
     fwhm = np.asarray(frames["fwhm_px"], dtype=float)
-    radii_px = ladder_px(ctx.config, fwhm)
+    pixscale_frame = np.asarray(frames["pixscale_arcsec"], dtype=float)
+    pixscale = float(np.nanmedian(pixscale_frame))
+    pixscale_frame = np.where(np.isfinite(pixscale_frame), pixscale_frame,
+                              pixscale if np.isfinite(pixscale) else 1.0)
+    radii_px = ladder_px(ctx.config, fwhm, pixscale_frame)
     n_ap = radii_px.shape[0]
     ref_ap = reference_aperture(ctx.config)
     band = str(frames["band"][0])
-    pixscale = float(np.nanmedian(np.asarray(frames["pixscale_arcsec"], float)))
     tol_arcsec = MATCH_PX * (pixscale if np.isfinite(pixscale) else 1.0)
 
     fov = manifest.get("fov_px", [0, 0])

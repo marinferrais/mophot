@@ -80,7 +80,8 @@ def stadium_photometry(data, p0, p1, radii, annulus_out, fwhm,
     """
     radii = np.asarray(radii, dtype=float)
     h, w = data.shape
-    r_out = annulus_out * fwhm
+    # keep the annulus outside the widest cap even for a wide (comet) aperture
+    r_out = max(annulus_out * fwhm, float(np.max(radii)) + 3.0 * fwhm)
 
     # bounding box around the whole stadium + annulus
     xs = [p0[0], p1[0]]; ys = [p0[1], p1[1]]
