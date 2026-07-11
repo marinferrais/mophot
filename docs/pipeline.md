@@ -48,7 +48,7 @@ in the worker processes too. Genuinely informative astropy warnings
 | 3 `photometry` | pixels | `phot/sources.npz` (every detection × full aperture ladder), `phot/targets.ecsv` (forced target photometry) | **expensive** (`[photometry] n_jobs` parallelises) |
 | 4 `calibrate` | tables only | `calib/`: comps census, catalog, per-frame zero points, comp matrix, control stars | seconds |
 | 5 `lightcurve` | tables only | `lightcurves/<slug>.ecsv` + control QC + exports | seconds |
-| 6 `report` | tables (+ pixels for the video) | `report/`: summary, per-target diagnostics PNG, movie | render time |
+| 6 `report` | tables (+ pixels for the video) | `report/`: summary, per-target diagnostics PNG, movie (frame + target/difference cutouts + all diagnostic panels with a time cursor + per-frame star counts) | render time |
 
 Everything in the work dir is plain ECSV (open it in anything) except the
 bulky per-frame detection matrices (`.npz`). Every table's metadata records

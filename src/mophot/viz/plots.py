@@ -122,6 +122,11 @@ def _conditions_panel(ax, frames, t0):
     ax2 = ax.twinx()
     ax2.plot(t, airmass, ".-", ms=4, color="C3", label="airmass")
     ax2.set_ylabel("airmass", color="C3")
+    ax3 = ax.twinx()
+    ax3.plot(t, np.asarray(frames["bkg_median"], dtype=float)[good],
+            ".-", ms=4, color="C5")
+    ax3.set_ylabel("sky (ADU/px)", color="C5")
+    ax3.spines['right'].set_position(('axes', 1.11))
     ax.set_title("conditions", fontsize=10)
 
 

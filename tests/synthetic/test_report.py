@@ -16,11 +16,12 @@ def night(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("report")
     data = tmp / "data"
     truth = make_night(
-        data, n_frames=6, n_stars=10, seed=41,
+        data, n_frames=8, shape=(160, 160), n_stars=14, seed=41,
         target_amp=0.10, variable_star=True,
     )
     write_positions_file(truth, data / "positions.ecsv")
     config = tmp / "night.toml"
+    # subtract enabled so the movie's difference-image cutout renders too
     config.write_text(
         f"""
 [paths]
@@ -35,6 +36,13 @@ positions = '{(data / "positions.ecsv").as_posix()}'
 id = "VarStar 1"
 ra = {truth.variable_radec[0]!r}
 dec = {truth.variable_radec[1]!r}
+
+[subtract]
+enabled = true
+kernel_size = 11
+n_stamps = 20
+min_stamps = 3
+min_dwell = 3
 
 [photometry]
 relative_radii = {{ start = 0.8, stop = 4.0, n = 8 }}

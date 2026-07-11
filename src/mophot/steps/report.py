@@ -84,14 +84,21 @@ def run(ctx: Context) -> dict:
 
         track = ctx.store.read_table("track.ecsv")
         comps = ctx.store.read_table("calib/comps.ecsv")
+        catalog = ctx.store.read_table("calib/catalog.ecsv")
+        with np.load(ctx.store.path("calib/matrix.npz")) as npz:
+            matrix = {key: npz[key]
+                      for key in ("comp_flux", "ref_ap", "jd", "files")}
         primary = next((s for s, o in targets_map.items() if o == "config"),
                        next(iter(targets_map), None))
         if primary is not None:
             lc = ctx.store.read_table(f"lightcurves/{primary}.ecsv")
+            control = ctx.store.read_table(
+                f"lightcurves/{primary}.control.ecsv")
             out = render_movie(
                 ctx.store.prepare("report/movie"), frames, track, lc, comps,
                 manifest.get("control", {}), sanitize_wcs_header,
-                fps=cfg.video_fps, step=max(1, int(cfg.video_step)))
+                fps=cfg.video_fps, step=max(1, int(cfg.video_step)),
+                matrix=matrix, control=control, catalog=catalog)
             if out is not None:
                 log.info("wrote %s", out)
                 metrics["movie"] = out.name
