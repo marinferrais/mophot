@@ -121,6 +121,21 @@ def test_contaminating_source_is_masked_from_annulus():
     assert flux_self[0] == pytest.approx(flux_masked[0], rel=1e-6)
 
 
+def test_capsule_outline_traces_the_stadium_boundary():
+    """The movie's capsule overlay: every outline point sits exactly at the
+    cap radius from the trail segment — the boundary of the stadium that
+    stadium_photometry integrates."""
+    from mophot.viz.video import _capsule_outline
+
+    p0, p1, r = np.array([40.0, 50.0]), np.array([65.0, 58.0]), 7.0
+    pts = _capsule_outline(p0, p1, r, n=48)
+    d = segment_distance(pts[:, 0], pts[:, 1], p0, p1)
+    assert d == pytest.approx(np.full(len(pts), r), abs=1e-9)
+    # closed and non-degenerate: spans the full stadium bounding box
+    assert pts[:, 0].min() == pytest.approx(min(p0[0], p1[0]) - r, abs=0.05)
+    assert pts[:, 0].max() == pytest.approx(max(p0[0], p1[0]) + r, abs=0.05)
+
+
 def test_trail_endpoints_from_rates():
     from astropy.coordinates import SkyCoord
     from astropy.wcs import WCS

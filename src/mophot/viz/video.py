@@ -27,7 +27,7 @@ import numpy as np  # noqa: E402
 from astropy.io import fits  # noqa: E402
 from astropy.visualization import ZScaleInterval  # noqa: E402
 from astropy.wcs import WCS  # noqa: E402
-from matplotlib.patches import Circle  # noqa: E402
+from matplotlib.patches import Circle, Polygon  # noqa: E402
 
 from ..logs import logger  # noqa: E402
 from .plots import _comps_panel, _conditions_panel, _control_panel, \
@@ -48,21 +48,39 @@ def _subset(frames, name, good, step, dtype=None):
     return col[good][::step]
 
 
+def _capsule_outline(p0, p1, r, n=24):
+    """Boundary of the stadium aperture: all points at distance ``r`` from
+    the segment p0–p1 — two semicircular caps joined by straight flanks
+    (the exact geometry :func:`mophot.phot.apertures.stadium_photometry`
+    integrates). Returns an (2n, 2) point array for a closed Polygon."""
+    (x0, y0), (x1, y1) = p0, p1
+    theta = np.arctan2(y1 - y0, x1 - x0)
+    cap1 = theta - np.pi / 2 + np.linspace(0.0, np.pi, n)   # far side of p1
+    cap0 = theta + np.pi / 2 + np.linspace(0.0, np.pi, n)   # far side of p0
+    return np.concatenate([
+        np.column_stack([x1 + r * np.cos(cap1), y1 + r * np.sin(cap1)]),
+        np.column_stack([x0 + r * np.cos(cap0), y0 + r * np.sin(cap0)]),
+    ])
+
+
 def _aperture_overlay(ax, row, r, color):
-    """The target's aperture on ``ax``: circle, or capsule endpoints when
-    trailed — same geometry as the main-image overlay."""
-    x = row["x_refined"] if row["refined"] else row["x"]
-    y = row["y_refined"] if row["refined"] else row["y"]
+    """The target's aperture on ``ax``: circle, or the true capsule when
+    trailed — endpoints shifted onto the (possibly refined) centre exactly
+    as the photometry step shifts them before measuring."""
+    x = float(row["x_refined"] if row["refined"] else row["x"])
+    y = float(row["y_refined"] if row["refined"] else row["y"])
     if row["trail_px"] > 1.0:
-        ax.plot([row["x0"], row["x1"]], [row["y0"], row["y1"]],
-                "-", color=color, lw=1)
-        for ex, ey in ((row["x0"], row["y0"]), (row["x1"], row["y1"])):
-            ax.add_patch(Circle((float(ex), float(ey)), r, fill=False,
-                                color=color, lw=1.0))
+        mid = np.array([(row["x0"] + row["x1"]) / 2.0,
+                        (row["y0"] + row["y1"]) / 2.0])
+        p0 = np.array([row["x0"], row["y0"]], dtype=float) + ((x, y) - mid)
+        p1 = np.array([row["x1"], row["y1"]], dtype=float) + ((x, y) - mid)
+        ax.plot([p0[0], p1[0]], [p0[1], p1[1]], "-", color=color, lw=0.8,
+                alpha=0.7)
+        ax.add_patch(Polygon(_capsule_outline(p0, p1, r), closed=True,
+                             fill=False, edgecolor=color, lw=1.2))
     else:
-        ax.add_patch(Circle((float(x), float(y)), r, fill=False,
-                            color=color, lw=1.2))
-    return float(x), float(y)
+        ax.add_patch(Circle((x, y), r, fill=False, color=color, lw=1.2))
+    return x, y
 
 
 def _cutout_panel(ax, data, row, r, fwhm, color, title, diff=False):
