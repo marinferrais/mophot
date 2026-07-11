@@ -39,6 +39,7 @@ from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
 from ..config import config_hash, target_slug
 from ..logs import logger
 from ..noise import NoiseParams, ccd_relative_variance, comparison_variability_index
+from ..phot import detect
 from .base import Context, StepError
 from .photometry import ladder_px, reference_aperture
 
@@ -51,6 +52,7 @@ SECTIONS = ("calibrate",)
 log = logger.getChild(NAME)
 
 METHODS = ("broeg", "broeg_zp", "zeropoint", "selfcal")
+SAT_PEAK_FRAC = 0.8          # exclude stars peaking above this x full scale
 MIN_SEPARATION_PX = 20.0     # blend guard between master-list stars
 MATCH_PX = 2.5               # cross-frame / catalog match tolerance (pixels)
 VARIABILITY_MAX = 2.0        # comps with a higher index are rejected
@@ -245,6 +247,8 @@ def run(ctx: Context) -> dict:
     master_ids = np.array([], dtype=int)
     ref = int(np.argmax([len(p["xy"]) for p in per_frame]))
     ref_det = per_frame[ref]
+    sat_cut = SAT_PEAK_FRAC * (cfg.saturation or detect.SATURATED)
+    peak_night = np.zeros(0)
     if regime == "tracked":
         keep = ~ref_det["near_target"] & ~ref_det["near_edge"]
         cull_blends(ref_det["xy"], ref_det["peak"], keep, MIN_SEPARATION_PX)
@@ -259,6 +263,16 @@ def run(ctx: Context) -> dict:
         log.info("reference frame %s: %d master stars, %d valid in all frames",
                  files[ref], len(master_ids), int(dense.sum()))
 
+        # saturation guard (§4.4): the NIGHT-max peak - a star can saturate
+        # only in the best-seeing frames - against the detector full scale.
+        # Clipped flux is non-linear, and a star saturated in every frame
+        # reads as constant, so the variability index cannot catch it.
+        peak_night = ref_det["peak"][master_ids].astype(float)
+        for p, idx in zip(per_frame, matches):
+            ok = idx >= 0
+            peak_night[ok] = np.maximum(peak_night[ok], p["peak"][idx[ok]])
+        saturated = peak_night > sat_cut
+
         n_pix_ref = np.pi * radii_px[ref_ap] ** 2
         r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
         n_ann = np.maximum(np.pi * ((ANNULUS_OUT_FWHM * fwhm) ** 2 - r_in ** 2), 1.0)
@@ -268,11 +282,15 @@ def run(ctx: Context) -> dict:
             vindex[dense_ids] = comparison_variability_index(
                 matrix[ref_ap][dense_ids].T, comp_sky[dense_ids].T,
                 n_pix_ref, n_ann, np.zeros(n_time), params)
-        kept = dense.copy()
+        kept = dense & ~saturated
         reasons = np.array([""] * len(master_ids), dtype=object)
         reasons[~dense] = "not_in_all_frames"
+        reasons[saturated] = "saturated"
+        if saturated.any():
+            log.info("rejected %d saturated comp(s), night-max peak > "
+                     "%.0f ADU", int(saturated.sum()), sat_cut)
         if cfg.reject_variable_comps:
-            variable = dense & (vindex > VARIABILITY_MAX)
+            variable = kept & (vindex > VARIABILITY_MAX)
             kept &= ~variable
             reasons[variable] = "variable"
             if variable.any():
@@ -326,7 +344,8 @@ def run(ctx: Context) -> dict:
             robust=cfg.zp_robust, kappa=KAPPA, min_stars=MIN_ZP_STARS,
             ref_ap=ref_ap)
     elif method == "zeropoint":                      # drifting: detect mode
-        use = [~p["near_target"] & ~p["near_edge"] for p in per_frame]
+        use = [~p["near_target"] & ~p["near_edge"] & (p["peak"] <= sat_cut)
+               for p in per_frame]
         det_radec = [p["radec"][u] for p, u in zip(per_frame, use)]
         det_flux = [p["flux"][u] for p, u in zip(per_frame, use)]
         det_sky = [p["sky"][u] for p, u in zip(per_frame, use)]
@@ -354,7 +373,8 @@ def run(ctx: Context) -> dict:
             zp[ref_ap] = -zp_frame            # mag_cal = m_inst + zp
             zp_err[ref_ap] = 0.0
         else:
-            use = [~p["near_target"] & ~p["near_edge"] for p in per_frame]
+            use = [~p["near_target"] & ~p["near_edge"] & (p["peak"] <= sat_cut)
+                   for p in per_frame]
             det_radec = [p["radec"][u] for p, u in zip(per_frame, use)]
             det_flux = [p["flux"][u] for p, u in zip(per_frame, use)]
             det_sky = [p["sky"][u] for p, u in zip(per_frame, use)]
@@ -481,6 +501,7 @@ def run(ctx: Context) -> dict:
                 "cat_mag_err": float(_kept_value(cat_err_comp, kept, j)),
                 "cat_color": float(_kept_value(cat_color_comp, kept, j)),
                 "variability_index": float(vindex[j]), "weight": np.nan,
+                "peak_max": float(peak_night[j]),
                 "kept": bool(kept[j]), "drop_reason": str(reasons[j]),
                 "near_target": False,
             })
@@ -491,6 +512,7 @@ def run(ctx: Context) -> dict:
                 "dec": float(ref_det["radec"][mid, 1]),
                 "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
                 "variability_index": np.nan, "weight": np.nan,
+                "peak_max": np.nan,
                 "kept": False, "drop_reason": "near_target", "near_target": True,
             })
     elif chain_info is not None and chain_info[0] == "chained":
@@ -501,6 +523,7 @@ def run(ctx: Context) -> dict:
                 "dec": float(gradec_c[j, 1]),
                 "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
                 "variability_index": np.nan, "weight": np.nan,
+                "peak_max": np.nan,
                 "kept": True, "drop_reason": "", "near_target": False,
             })
     elif chain_info is not None and chain_info[0] == "catalog":
@@ -516,6 +539,7 @@ def run(ctx: Context) -> dict:
                 "cat_color": float(catalog["color"][j]) if "color" in
                 catalog.colnames else np.nan,
                 "variability_index": np.nan, "weight": np.nan,
+                "peak_max": np.nan,
                 "kept": bool(counts[j] >= MIN_ZP_STARS),
                 "drop_reason": "" if counts[j] >= MIN_ZP_STARS else "few_matches",
                 "near_target": False,

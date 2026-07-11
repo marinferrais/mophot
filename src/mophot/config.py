@@ -123,6 +123,12 @@ class CalibrateConfig:
     solar_colors: bool = False
     zp_robust: bool = False
     reject_variable_comps: bool = True
+    # detector full scale (ADU); stars peaking above 80% of it are excluded
+    # from comps/ZP stars (clipped flux is non-linear - and a star saturated
+    # all night looks constant, so the variability index cannot catch it).
+    # 0 = the library default (52000); set per instrument via the registry's
+    # [observatory.<CODE>.defaults.calibrate] override if needed.
+    saturation: float = 0.0
 
 
 @dataclass
@@ -512,6 +518,7 @@ id = ""                    # default: OBJECT header
 # solar_colors = false
 # zp_robust = false
 # reject_variable_comps = true
+# saturation = 0.0          # ADU full scale; comps peaking > 80% are dropped (0 = 52000)
 
 [lightcurve]
 # bin_size = 0.005

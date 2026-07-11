@@ -108,6 +108,8 @@ def make_night(
     encounter_flux=6.0e4,        # (may be fractional); the subtract-step case
     seeing_amp=0.0,              # per-frame FWHM variation (fraction; comet case)
     coma_sigma_px=None,          # extended coma width -> target is not a point source
+    bright_flux=None,            # override star 0's flux (a saturated comp;
+                                 # do not combine with variable_star)
     transparency_amp=0.05,       # per-frame throughput variations
     field_drift_step=(0.0, 0.0),  # px/frame star drift (non-sidereal tracking)
     object_name="1997 NC1",
@@ -165,6 +167,8 @@ def make_night(
     star_flux = rng.uniform(2.0e4, 3.0e5, len(placed))
     if encounter_frame is not None:
         star_flux[-1] = encounter_flux
+    if bright_flux is not None:
+        star_flux[0] = bright_flux
 
     phase = 2 * np.pi * np.arange(n_frames)
     transparency = 1.0 + transparency_amp * np.sin(phase / n_frames * 3.0) \
