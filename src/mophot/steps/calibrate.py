@@ -127,8 +127,9 @@ def _fetch_catalog(ctx, per_frame, band):
 
     # cache version: bump when the catalog *selection* logic changes so a
     # re-run does not silently reuse a table chosen by the old rule (v2 =
-    # density-aware direct-vs-transformed choice, see calib.catalogs)
-    payload = json.dumps(["catalog-v2", cfg.catalog, band, cfg.solar_colors,
+    # density-aware direct-vs-transformed choice; v5 = tracked-field star cap
+    # 300 -> 10000 + distance-sorted Vizier truncation, see calib.catalogs)
+    payload = json.dumps(["catalog-v5", cfg.catalog, band, cfg.solar_colors,
                           bool(color_bands),
                           np.round(centers, 5).tolist(),
                           round(float(radius.to_value(u.deg)), 5)])
@@ -152,6 +153,11 @@ def _fetch_catalog(ctx, per_frame, band):
             center, radius, band, hierarchy=hierarchy,
             color_bands=color_bands, solar=cfg.solar_colors)
     if out is not None:
+        if out.meta.get("truncated"):
+            log.warning(
+                "catalog cone hit the Vizier row limit: coverage shrinks to "
+                "the nearest rows (distance-sorted) - a very dense field; "
+                "consider a brighter mag_limit or a smaller field")
         cache.parent.mkdir(parents=True, exist_ok=True)
         out.write(cache, format="ascii.ecsv", overwrite=True)
     return out

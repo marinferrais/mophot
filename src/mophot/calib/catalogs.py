@@ -321,12 +321,17 @@ def _query_one(spec, center, radius, band, mag_limit, max_err, row_limit, color_
         from astroquery.vizier import Vizier
 
         # g & r are already in every spec's default columns, so the colour bands
-        # need no extra request.
-        viz = Vizier(columns=spec.columns, row_limit=row_limit)
+        # need no extra request. "+_r" makes Vizier sort by distance from the
+        # cone centre: if row_limit truncates a dense (galactic-plane) cone,
+        # coverage shrinks to a smaller *symmetric* cone instead of whatever
+        # slab Vizier's native row order produces (a dec-zone slice missed a
+        # third of the 15624 Lamberton field entirely).
+        viz = Vizier(columns=["+_r"] + spec.columns, row_limit=row_limit)
         res = viz.query_region(center, radius=radius, catalog=spec.vizier_id)
         if not len(res):
             return None
         t = res[0]
+        truncated = 0 < row_limit <= len(t)
         got = spec.extract(t, band)
         if got is None:
             return None
@@ -356,13 +361,15 @@ def _query_one(spec, center, radius, band, mag_limit, max_err, row_limit, color_
         out.sort("mag")                       # brightest first
         out.meta["catalog"] = spec.name
         out.meta["band"] = band
+        if truncated:                         # the caller can warn loudly
+            out.meta["truncated"] = True
         return out
     except Exception:
         return None
 
 
 def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
-                  max_err=0.05, min_stars=3, max_stars=300, row_limit=10000,
+                  max_err=0.05, min_stars=3, max_stars=10000, row_limit=50000,
                   color_bands=None, min_direct_stars=15, density_factor=4.0,
                   solar=False, solcol=0.2):
     """Query the catalog hierarchy for reference stars in ``band``.
@@ -398,6 +405,12 @@ def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
         return cache[key]
 
     def finalize(out):
+        # truncation is brightest-first (tables are mag-sorted). Any cap below
+        # the field's usable-star count cuts the FAINT end - and the census
+        # keeps exactly the fainter, unsaturated stars - so a low cap starves
+        # the ZP of matches in a crowded field (the 15624 Lamberton failure at
+        # the old cap of 300; still only 19/285 comps matched at 3000). The
+        # default matches the Vizier row_limit, i.e. no extra thinning.
         return out[:max_stars] if (max_stars and len(out) > max_stars) else out
 
     # densest direct-band catalog robust enough for a per-frame ZP, and the
@@ -451,7 +464,7 @@ def track_centers(radec_track, radius):
 
 
 def query_catalog_track(centers, radius, band, hierarchy=None, mag_limit=20.0,
-                        max_err=0.05, max_stars_per_cone=3000, row_limit=10000,
+                        max_err=0.05, max_stars_per_cone=3000, row_limit=50000,
                         color_bands=None, min_direct_stars=15, density_factor=4.0,
                         solar=False, solcol=0.2):
     """Query the catalog at several cone centres along a track and merge them

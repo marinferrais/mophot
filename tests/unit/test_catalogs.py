@@ -10,6 +10,58 @@ from astropy.table import Table
 from mophot.calib import catalogs as cat
 
 
+# --- Vizier truncation geometry ------------------------------------------------
+
+class _FakeVizier:
+    """Captures the requested columns and returns ``n_rows`` plausible
+    RefCat2 rows, standing in for a dense (galactic-plane) cone."""
+
+    last_columns: list = []
+    n_rows = 0
+
+    def __init__(self, columns, row_limit):
+        _FakeVizier.last_columns = list(columns)
+        self.row_limit = row_limit
+
+    def query_region(self, center, radius, catalog):
+        rng = np.random.default_rng(7)
+        n = _FakeVizier.n_rows
+        r = rng.uniform(14.0, 17.0, n)
+        return [Table({
+            "RA_ICRS": rng.uniform(286.0, 287.0, n),
+            "DE_ICRS": rng.uniform(-26.4, -25.8, n),
+            "gmag": r + 0.4, "e_gmag": np.full(n, 0.01),
+            "rmag": r, "e_rmag": np.full(n, 0.01),
+            "imag": r - 0.1, "e_imag": np.full(n, 0.01),
+            "zmag": r - 0.15, "e_zmag": np.full(n, 0.01),
+            "dupvar": np.zeros(n, dtype=int),
+        })]
+
+
+def test_query_one_sorts_by_distance_and_flags_truncation(monkeypatch):
+    """A dense cone truncated at the Vizier row limit must come back sorted
+    by distance from the centre (symmetric coverage, not a dec slab — the
+    15624 Lamberton failure) and flagged so the step can warn."""
+    import astroquery.vizier
+
+    monkeypatch.setattr(astroquery.vizier, "Vizier", _FakeVizier)
+    center = SkyCoord(286.5, -26.0, unit="deg")
+
+    _FakeVizier.n_rows = 500                       # == row_limit -> truncated
+    out = cat._query_one(cat.CATALOGS["refcat2"], center, 0.3, "r",
+                         mag_limit=20.0, max_err=0.05, row_limit=500,
+                         color_bands=None)
+    assert _FakeVizier.last_columns[0] == "+_r"     # distance-sorted server-side
+    assert out.meta.get("truncated") is True
+
+    _FakeVizier.n_rows = 499                        # under the limit -> complete
+    out2 = cat._query_one(cat.CATALOGS["refcat2"], center, 0.3, "r",
+                          mag_limit=20.0, max_err=0.05, row_limit=500,
+                          color_bands=None)
+    assert "truncated" not in out2.meta
+    assert len(out2) == 499
+
+
 # --- transforms ---------------------------------------------------------------
 
 def test_lupton_r_from_sloan():
