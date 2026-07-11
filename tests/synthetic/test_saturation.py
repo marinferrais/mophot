@@ -58,7 +58,7 @@ video = false
     # dropped for saturation - not silently, and not as 'variable'
     assert not bool(comps["kept"][j])
     assert str(comps["drop_reason"][j]) == "saturated"
-    assert float(comps["peak_max"][j]) > 0.8 * 52000.0
+    assert float(comps["peak_max"][j]) > 0.8 * 65535.0     # 16-bit full scale
 
     # the ensemble carries on without it
     lc = Table.read(work / "lightcurves/1997_NC1.ecsv", format="ascii.ecsv")

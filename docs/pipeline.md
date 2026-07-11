@@ -84,9 +84,9 @@ calibrators (asteroids reflect sunlight); `color_term` fits a zero-point
 colour coefficient; `zp_robust` uses a per-frame median instead of the
 weighted mean (kills single-star "sawtooth"); `reject_variable_comps`
 drops ensemble stars with a high variability index; `saturation` is the
-detector full scale in ADU (default 52000) — any comparison or ZP star
-whose **night-max** peak exceeds 80% of it is excluded (`drop_reason =
-"saturated"` in `calib/comps.ecsv`, `peak_max` records the value). Clipped
+detector full scale in ADU (default 65535, i.e. 16-bit) — any comparison or
+ZP star whose **night-max** peak exceeds 80% of it is excluded (`drop_reason
+= "saturated"` in `calib/comps.ecsv`, `peak_max` records the value). Clipped
 flux is non-linear, and a star saturated in every frame looks perfectly
 constant, so the variability index alone cannot catch it. Set the true
 level per instrument via `[observatory.<CODE>.defaults.calibrate]` in the

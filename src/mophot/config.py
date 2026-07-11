@@ -131,8 +131,8 @@ class CalibrateConfig:
     # detector full scale (ADU); stars peaking above 80% of it are excluded
     # from comps/ZP stars (clipped flux is non-linear - and a star saturated
     # all night looks constant, so the variability index cannot catch it).
-    # 0 = the library default (52000); set per instrument via the registry's
-    # [observatory.<CODE>.defaults.calibrate] override if needed.
+    # 0 = the 16-bit default (65535); set your real full well per instrument
+    # via the registry's [observatory.<CODE>.defaults.calibrate] override.
     saturation: float = 0.0
 
 
@@ -524,7 +524,7 @@ id = ""                    # default: OBJECT header
 # zp_robust = false
 # reject_variable_comps = true
 # min_comp_frames_frac = 0.9  # comp must be seen in this fraction of frames (1 = all)
-# saturation = 0.0          # ADU full scale; comps peaking > 80% are dropped (0 = 52000)
+# saturation = 0.0          # ADU full scale; comps peaking > 80% are dropped (0 = 65535)
 
 [lightcurve]
 # bin_size = 0.005

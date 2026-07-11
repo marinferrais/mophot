@@ -39,7 +39,6 @@ from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
 from ..config import config_hash, target_slug
 from ..logs import logger
 from ..noise import NoiseParams, ccd_relative_variance, comparison_variability_index
-from ..phot import detect
 from .base import Context, StepError
 from .photometry import ladder_px, reference_aperture
 
@@ -52,6 +51,7 @@ SECTIONS = ("calibrate",)
 log = logger.getChild(NAME)
 
 METHODS = ("broeg", "broeg_zp", "zeropoint", "selfcal")
+DETECTOR_FULL_SCALE = 65535.0  # 16-bit full well; [calibrate] saturation overrides
 SAT_PEAK_FRAC = 0.8          # exclude stars peaking above this x full scale
 MIN_SEPARATION_PX = 20.0     # blend guard between master-list stars
 MATCH_PX = 2.5               # cross-frame / catalog match tolerance (pixels)
@@ -247,7 +247,7 @@ def run(ctx: Context) -> dict:
     master_ids = np.array([], dtype=int)
     ref = int(np.argmax([len(p["xy"]) for p in per_frame]))
     ref_det = per_frame[ref]
-    sat_cut = SAT_PEAK_FRAC * (cfg.saturation or detect.SATURATED)
+    sat_cut = SAT_PEAK_FRAC * (cfg.saturation or DETECTOR_FULL_SCALE)
     peak_night = np.zeros(0)
     if regime == "tracked":
         keep = ~ref_det["near_target"] & ~ref_det["near_edge"]
