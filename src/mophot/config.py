@@ -123,6 +123,11 @@ class CalibrateConfig:
     solar_colors: bool = False
     zp_robust: bool = False
     reject_variable_comps: bool = True
+    # a comparison star must be measured in at least this fraction of frames
+    # (1.0 = every frame). Below 1.0 the gaps are filled transparency-
+    # consistently; relaxing it rescues crowded fields where the only stars
+    # in every frame are the saturated ones.
+    min_comp_frames_frac: float = 0.9
     # detector full scale (ADU); stars peaking above 80% of it are excluded
     # from comps/ZP stars (clipped flux is non-linear - and a star saturated
     # all night looks constant, so the variability index cannot catch it).
@@ -518,6 +523,7 @@ id = ""                    # default: OBJECT header
 # solar_colors = false
 # zp_robust = false
 # reject_variable_comps = true
+# min_comp_frames_frac = 0.9  # comp must be seen in this fraction of frames (1 = all)
 # saturation = 0.0          # ADU full scale; comps peaking > 80% are dropped (0 = 52000)
 
 [lightcurve]

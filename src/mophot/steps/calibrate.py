@@ -31,8 +31,8 @@ from astropy.coordinates import SkyCoord
 from astropy.table import Table
 
 from ..calib import catalogs as cat_mod
-from ..calib.ensemble import (assemble_matrix, cull_blends, dense_mask,
-                              match_frames_to_master)
+from ..calib.ensemble import (assemble_matrix, cull_blends, fill_gaps,
+                              frame_fraction, match_frames_to_master)
 from ..calib.ubercal import chain_detections, ubercal_fixed, ubercal_solve
 from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
                                zeropoints_matrix)
@@ -259,9 +259,16 @@ def run(ctx: Context) -> dict:
         matrix, comp_sky = assemble_matrix(
             [p["flux"] for p in per_frame], [p["sky"] for p in per_frame],
             matches, n_ap)
-        dense = dense_mask(matrix, ref_ap)
-        log.info("reference frame %s: %d master stars, %d valid in all frames",
-                 files[ref], len(master_ids), int(dense.sum()))
+        # a comp need not be in every frame (brittle in crowded fields, where
+        # only the saturated stars are): keep those seen in a high fraction
+        # and fill the gaps transparency-consistently so the Broeg cube stays
+        # gap-free (§4.4)
+        frac = frame_fraction(matrix, ref_ap)
+        dense = frac >= cfg.min_comp_frames_frac
+        matrix, comp_sky = fill_gaps(matrix, comp_sky, ref_ap)
+        log.info("reference frame %s: %d master stars, %d seen in >= %.0f%% "
+                 "of frames", files[ref], len(master_ids), int(dense.sum()),
+                 100.0 * cfg.min_comp_frames_frac)
 
         # saturation guard (§4.4): the NIGHT-max peak - a star can saturate
         # only in the best-seeing frames - against the detector full scale.
@@ -284,7 +291,7 @@ def run(ctx: Context) -> dict:
                 n_pix_ref, n_ann, np.zeros(n_time), params)
         kept = dense & ~saturated
         reasons = np.array([""] * len(master_ids), dtype=object)
-        reasons[~dense] = "not_in_all_frames"
+        reasons[~dense] = "few_frames"
         reasons[saturated] = "saturated"
         if saturated.any():
             log.info("rejected %d saturated comp(s), night-max peak > "

@@ -92,6 +92,15 @@ constant, so the variability index alone cannot catch it. Set the true
 level per instrument via `[observatory.<CODE>.defaults.calibrate]` in the
 registry override.
 
+`min_comp_frames_frac` (default 0.9) is how often a comparison star must be
+measured to join the ensemble — `1.0` means *every* frame. Requiring every
+frame is brittle in a crowded field: the only stars detected in all frames
+are the brightest, which are exactly the ones that saturate, so the census
+can end up with *no* usable comps. Keeping stars seen in ≥90% of frames and
+filling the few gaps (each with the star's median flux scaled by that
+frame's transparency, so the ensemble is not biased) rescues those fields.
+Stars below the fraction are dropped with `drop_reason = "few_frames"`.
+
 ## Comet and extended-source photometry
 
 A star (or a bare asteroid nucleus) is a point source, so the default
