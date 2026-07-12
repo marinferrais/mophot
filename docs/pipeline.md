@@ -92,6 +92,12 @@ constant, so the variability index alone cannot catch it. Set the true
 level per instrument via `[observatory.<CODE>.defaults.calibrate]` in the
 registry override.
 
+`edge_margin_frac` (default 0.05) drops comps that come within that fraction
+of the (smaller) frame dimension of any edge — in **any** frame they are
+used, so field drift counts — since vignetting and flat-field residuals
+live there (`drop_reason = "edge"`, `edge_min_px` records each comp's
+night-min edge distance). Set `0` to disable.
+
 `min_comp_frames_frac` (default 0.9) is how often a comparison star must be
 measured to join the ensemble — `1.0` means *every* frame. Requiring every
 frame is brittle in a crowded field: the only stars detected in all frames

@@ -123,6 +123,10 @@ class CalibrateConfig:
     solar_colors: bool = False
     zp_robust: bool = False
     reject_variable_comps: bool = True
+    # comps within this fraction of the (smaller) frame dimension of any
+    # edge - in ANY frame they are used, so field drift counts - are
+    # excluded: vignetting and flat-field residuals live there (0 = off)
+    edge_margin_frac: float = 0.05
     # a comparison star must be measured in at least this fraction of frames
     # (1.0 = every frame). Below 1.0 the gaps are filled transparency-
     # consistently; relaxing it rescues crowded fields where the only stars
@@ -523,6 +527,7 @@ id = ""                    # default: OBJECT header
 # solar_colors = false
 # zp_robust = false
 # reject_variable_comps = true
+# edge_margin_frac = 0.05   # drop comps this close to the frame edge (vignetting)
 # min_comp_frames_frac = 0.9  # comp must be seen in this fraction of frames (1 = all)
 # saturation = 0.0          # ADU full scale; comps peaking > 80% are dropped (0 = 65535)
 

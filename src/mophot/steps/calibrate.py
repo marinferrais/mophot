@@ -79,6 +79,12 @@ def _load_sources(store):
     return files, per_frame
 
 
+def _edge_dist(xy, nx, ny):
+    """Distance (px) of each detection to the nearest frame edge."""
+    return np.minimum(np.minimum(xy[:, 0], nx - 1 - xy[:, 0]),
+                      np.minimum(xy[:, 1], ny - 1 - xy[:, 1]))
+
+
 def _instrument(manifest):
     inst = {k: v for k, v in manifest.get("instrument", {}).items()
             if k != "observatory"}
@@ -254,7 +260,10 @@ def run(ctx: Context) -> dict:
     ref = int(np.argmax([len(p["xy"]) for p in per_frame]))
     ref_det = per_frame[ref]
     sat_cut = SAT_PEAK_FRAC * (cfg.saturation or DETECTOR_FULL_SCALE)
+    # vignetting guard: [nx, ny] from ingest; 0 disables when unknown/off
+    edge_px = (cfg.edge_margin_frac * min(fov)) if min(fov) else 0.0
     peak_night = np.zeros(0)
+    edge_min = np.zeros(0)
     if regime == "tracked":
         keep = ~ref_det["near_target"] & ~ref_det["near_edge"]
         cull_blends(ref_det["xy"], ref_det["peak"], keep, MIN_SEPARATION_PX)
@@ -276,15 +285,21 @@ def run(ctx: Context) -> dict:
                  "of frames", files[ref], len(master_ids), int(dense.sum()),
                  100.0 * cfg.min_comp_frames_frac)
 
-        # saturation guard (§4.4): the NIGHT-max peak - a star can saturate
-        # only in the best-seeing frames - against the detector full scale.
-        # Clipped flux is non-linear, and a star saturated in every frame
-        # reads as constant, so the variability index cannot catch it.
+        # saturation + vignetting guards (§4.4), both over the whole night:
+        # the NIGHT-max peak (a star can saturate only in the best-seeing
+        # frames; clipped flux is non-linear and a star saturated in every
+        # frame reads as constant, so the variability index cannot catch it)
+        # and the NIGHT-min edge distance (with field drift a comp fine in
+        # the reference frame can sit in the vignetted corner elsewhere).
         peak_night = ref_det["peak"][master_ids].astype(float)
+        edge_min = _edge_dist(ref_det["xy"][master_ids], fov[0], fov[1])
         for p, idx in zip(per_frame, matches):
             ok = idx >= 0
             peak_night[ok] = np.maximum(peak_night[ok], p["peak"][idx[ok]])
+            edge_min[ok] = np.minimum(
+                edge_min[ok], _edge_dist(p["xy"][idx[ok]], fov[0], fov[1]))
         saturated = peak_night > sat_cut
+        near_vig = edge_min < edge_px
 
         n_pix_ref = np.pi * radii_px[ref_ap] ** 2
         r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
@@ -295,10 +310,15 @@ def run(ctx: Context) -> dict:
             vindex[dense_ids] = comparison_variability_index(
                 matrix[ref_ap][dense_ids].T, comp_sky[dense_ids].T,
                 n_pix_ref, n_ann, np.zeros(n_time), params)
-        kept = dense & ~saturated
+        kept = dense & ~saturated & ~near_vig
         reasons = np.array([""] * len(master_ids), dtype=object)
         reasons[~dense] = "few_frames"
+        reasons[near_vig] = "edge"
         reasons[saturated] = "saturated"
+        n_vig = int((near_vig & dense & ~saturated).sum())
+        if n_vig:
+            log.info("rejected %d comp(s) within %.0f px of a frame edge "
+                     "in some frame (vignetting guard)", n_vig, edge_px)
         if saturated.any():
             log.info("rejected %d saturated comp(s), night-max peak > "
                      "%.0f ADU", int(saturated.sum()), sat_cut)
@@ -358,6 +378,8 @@ def run(ctx: Context) -> dict:
             ref_ap=ref_ap)
     elif method == "zeropoint":                      # drifting: detect mode
         use = [~p["near_target"] & ~p["near_edge"] & (p["peak"] <= sat_cut)
+               & (_edge_dist(p["xy"], fov[0], fov[1]) >= edge_px
+                  if min(fov) else True)
                for p in per_frame]
         det_radec = [p["radec"][u] for p, u in zip(per_frame, use)]
         det_flux = [p["flux"][u] for p, u in zip(per_frame, use)]
@@ -387,6 +409,8 @@ def run(ctx: Context) -> dict:
             zp_err[ref_ap] = 0.0
         else:
             use = [~p["near_target"] & ~p["near_edge"] & (p["peak"] <= sat_cut)
+                   & (_edge_dist(p["xy"], fov[0], fov[1]) >= edge_px
+                      if min(fov) else True)
                    for p in per_frame]
             det_radec = [p["radec"][u] for p, u in zip(per_frame, use)]
             det_flux = [p["flux"][u] for p, u in zip(per_frame, use)]
@@ -515,6 +539,7 @@ def run(ctx: Context) -> dict:
                 "cat_color": float(_kept_value(cat_color_comp, kept, j)),
                 "variability_index": float(vindex[j]), "weight": np.nan,
                 "peak_max": float(peak_night[j]),
+                "edge_min_px": float(edge_min[j]),
                 "kept": bool(kept[j]), "drop_reason": str(reasons[j]),
                 "near_target": False,
             })
@@ -525,7 +550,7 @@ def run(ctx: Context) -> dict:
                 "dec": float(ref_det["radec"][mid, 1]),
                 "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
                 "variability_index": np.nan, "weight": np.nan,
-                "peak_max": np.nan,
+                "peak_max": np.nan, "edge_min_px": np.nan,
                 "kept": False, "drop_reason": "near_target", "near_target": True,
             })
     elif chain_info is not None and chain_info[0] == "chained":
@@ -536,7 +561,7 @@ def run(ctx: Context) -> dict:
                 "dec": float(gradec_c[j, 1]),
                 "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
                 "variability_index": np.nan, "weight": np.nan,
-                "peak_max": np.nan,
+                "peak_max": np.nan, "edge_min_px": np.nan,
                 "kept": True, "drop_reason": "", "near_target": False,
             })
     elif chain_info is not None and chain_info[0] == "catalog":
@@ -552,7 +577,7 @@ def run(ctx: Context) -> dict:
                 "cat_color": float(catalog["color"][j]) if "color" in
                 catalog.colnames else np.nan,
                 "variability_index": np.nan, "weight": np.nan,
-                "peak_max": np.nan,
+                "peak_max": np.nan, "edge_min_px": np.nan,
                 "kept": bool(counts[j] >= MIN_ZP_STARS),
                 "drop_reason": "" if counts[j] >= MIN_ZP_STARS else "few_matches",
                 "near_target": False,
