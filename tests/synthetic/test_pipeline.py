@@ -25,9 +25,6 @@ PRODUCTS = (
     "calib/control.ecsv",
     "lightcurves/1997_NC1.ecsv",
     "lightcurves/1997_NC1.control.ecsv",
-    "lightcurves/1997_NC1.rst",
-    "lightcurves/1997_NC1_alcdef.txt",
-    "lightcurves/1997_NC1.npz",
     "report/summary.txt",
 )
 
@@ -56,6 +53,15 @@ def test_run_end_to_end(toy_night, work_dir):
         assert (work_dir / rel).exists(), rel
     assert (work_dir / "mophot.log").exists()
     assert (work_dir / "night.toml.resolved").exists()
+
+    # the terminal deliverables carry the night stem
+    # <id>_<IAU code>_<YYYY-MM-DD>_<filter> (runtime-named, recorded in the
+    # manifest); the date is the night's START even after-midnight UT
+    import re
+    stem = manifest["steps"]["lightcurve"]["metrics"]["1997_NC1_exports"]
+    assert re.fullmatch(r"1997_NC1_I40_\d{4}-\d{2}-\d{2}_R", stem), stem
+    for suffix in (".rst", "_alcdef.txt", ".npz"):
+        assert (work_dir / "lightcurves" / f"{stem}{suffix}").exists(), suffix
 
     assert manifest["steps"]["ingest"]["metrics"]["n_frames"] == 5
     assert manifest["steps"]["ingest"]["metrics"]["n_rejected"] == 0

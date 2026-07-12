@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..config import target_slug
 from ..exports import binned_curve
 from ..logs import logger
+from ..naming import stem_for
 from ..store import summary_lines
 from .base import Context
 
@@ -27,11 +27,9 @@ log = logger.getChild(NAME)
 
 
 def PRODUCTS(config):
-    out = ["report/summary.txt"]
-    if config.report.plots:
-        out += [f"report/diagnostics_{target_slug(t.id)}.png"
-                for t in config.targets]
-    return tuple(out)
+    # the figures and the movie are terminal deliverables named with the
+    # runtime night stem (mophot.naming) - only the summary is static
+    return ("report/summary.txt",)
 
 
 def run(ctx: Context) -> dict:
@@ -70,7 +68,8 @@ def run(ctx: Context) -> dict:
                 ctx.config.lightcurve.bin_size, lc.meta.get("beta", 1.0))
             fig = diagnostics_figure(lc, frames, matrix, control, binned,
                                      full=(origin == "config"))
-            out = ctx.store.prepare(f"report/diagnostics_{slug}.png")
+            out = ctx.store.prepare(
+                f"report/{stem_for(slug, manifest, frames)}.png")
             fig.savefig(out, dpi=130)
             import matplotlib.pyplot as plt
             plt.close(fig)
@@ -95,7 +94,8 @@ def run(ctx: Context) -> dict:
             control = ctx.store.read_table(
                 f"lightcurves/{primary}.control.ecsv")
             out = render_movie(
-                ctx.store.prepare("report/movie"), frames, track, lc, comps,
+                ctx.store.prepare(f"report/{stem_for(primary, manifest, frames)}"),
+                frames, track, lc, comps,
                 manifest.get("control", {}), sanitize_wcs_header,
                 fps=cfg.video_fps, step=max(1, int(cfg.video_step)),
                 matrix=matrix, control=control, catalog=catalog)

@@ -66,11 +66,12 @@ def test_report_artifacts(night):
     summary = (work / "report/summary.txt").read_text(encoding="utf-8")
     assert "report" in summary
 
+    # night-stem named deliverables: <id>_<IAU code>_<date>_<filter>.<ext>
     for slug in ("1997_NC1", "VarStar_1"):
-        png = work / f"report/diagnostics_{slug}.png"
-        assert png.exists() and png.stat().st_size > 10_000, slug
+        pngs = list((work / "report").glob(f"{slug}_I40_*.png"))
+        assert len(pngs) == 1 and pngs[0].stat().st_size > 10_000, slug
 
-    movie = [p for p in (work / "report").glob("movie.*")
+    movie = [p for p in (work / "report").glob("1997_NC1_I40_*")
              if p.suffix in (".mp4", ".gif")]
     assert movie, "no movie rendered"
     assert movie[0].stat().st_size > 10_000
@@ -83,7 +84,7 @@ def test_report_artifacts(night):
 
 def test_plots_subcommand_rerenders(night):
     config, work, truth = night
-    png = work / "report/diagnostics_1997_NC1.png"
+    png = next((work / "report").glob("1997_NC1_I40_*.png"))
     before = png.stat().st_mtime_ns
     assert main(["plots", str(config)]) == 0
     assert png.stat().st_mtime_ns > before      # re-rendered (forced step)
@@ -91,8 +92,12 @@ def test_plots_subcommand_rerenders(night):
 
 def test_no_video_flag(night):
     config, work, truth = night
-    movies = list((work / "report").glob("movie.*"))
-    for m in movies:
+
+    def movies():
+        return [p for p in (work / "report").glob("*")
+                if p.suffix in (".mp4", ".gif")]
+
+    for m in movies():
         m.unlink()
     assert main(["run", str(config), "--from", "report", "--no-video"]) == 0
-    assert not list((work / "report").glob("movie.*"))
+    assert not movies()

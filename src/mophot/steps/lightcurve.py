@@ -17,6 +17,7 @@ from astropy.table import Table
 from ..config import config_hash, target_slug
 from ..exports import binned_curve, write_alcdef, write_npz, write_rst
 from ..logs import logger
+from ..naming import stem_for
 from ..noise import (NoiseParams, point_to_point_scatter, red_noise_beta,
                      scintillation_rms)
 from ..solvers import broeg as broeg_solver
@@ -49,13 +50,13 @@ _SOLVERS = {
 
 
 def PRODUCTS(config):
-    """Products of record + exports + control QC, per configured target."""
+    """Products of record + control QC, per configured target. The exports
+    (.rst / ALCDEF / .npz) are terminal deliverables named with the runtime
+    night stem (mophot.naming), so they cannot be listed from the config."""
     out = []
     for t in config.targets:
         slug = target_slug(t.id)
-        out += [f"lightcurves/{slug}.ecsv", f"lightcurves/{slug}.control.ecsv",
-                f"lightcurves/{slug}.rst", f"lightcurves/{slug}_alcdef.txt",
-                f"lightcurves/{slug}.npz"]
+        out += [f"lightcurves/{slug}.ecsv", f"lightcurves/{slug}.control.ecsv"]
     return tuple(out)
 
 
@@ -340,15 +341,19 @@ def run(ctx: Context) -> dict:
             config_hash=cfg_hash, inputs=["calib/control.ecsv"])
 
         # exports next to the product of record (§4.5) — on for configured
-        # targets, off for discovered bonus objects (their .ecsv suffices)
+        # targets, off for discovered bonus objects (their .ecsv suffices).
+        # These are terminal deliverables, so they carry the informative
+        # night stem: <id>_<IAU code>_<night date>_<filter>
         if origin == "config":
             good = clean.copy()
             binned = binned_curve(jd, curve.mag, curve.err_pho, good,
                                   cfg.bin_size, beta)
-            write_rst(ctx.store.prepare(f"lightcurves/{slug}.rst"), lc)
-            write_alcdef(ctx.store.prepare(f"lightcurves/{slug}_alcdef.txt"),
+            stem = stem_for(slug, manifest, frames)
+            write_rst(ctx.store.prepare(f"lightcurves/{stem}.rst"), lc)
+            write_alcdef(ctx.store.prepare(f"lightcurves/{stem}_alcdef.txt"),
                          lc, ctx.config.metadata)
-            write_npz(ctx.store.prepare(f"lightcurves/{slug}.npz"), lc, binned)
+            write_npz(ctx.store.prepare(f"lightcurves/{stem}.npz"), lc, binned)
+            metrics[f"{slug}_exports"] = stem
 
         log.info("%s [%s]: %d points, scatter %.1f mmag, aperture %.1f px, "
                  "beta %.2f%s", slug, curve.method, int(clean.sum()),

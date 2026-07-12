@@ -117,8 +117,9 @@ def test_bonus_targets_measured(night, monkeypatch):
     assert float(np.std(recovered - injected)) < 0.02
 
     # bonus targets get no exports; the config target keeps them
-    assert not (work / "lightcurves/V0533_Her.rst").exists()
-    assert (work / "lightcurves/1997_NC1.rst").exists()
+    # (night-stem named: <id>_<IAU code>_<date>_<filter>.rst)
+    assert not list((work / "lightcurves").glob("V0533_Her_*.rst"))
+    assert list((work / "lightcurves").glob("1997_NC1_*.rst"))
     # and the discovered star cannot sit in the ensemble (near_target)
     comps = Table.read(work / "calib/comps.ecsv", format="ascii.ecsv")
     kept = comps[np.asarray(comps["kept"], dtype=bool)]

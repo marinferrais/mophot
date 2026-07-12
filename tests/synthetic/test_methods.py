@@ -160,20 +160,25 @@ def test_exports_are_written_and_parse(night):
     config, work, truth = night
     lc, good = read_curve(work)
 
-    rst = Table.read(work / "lightcurves/1997_NC1.rst", format="ascii.rst")
+    def deliverable(pattern):
+        hits = list((work / "lightcurves").glob(pattern))
+        assert len(hits) == 1, (pattern, hits)
+        return hits[0]
+
+    rst = Table.read(deliverable("1997_NC1_*.rst"), format="ascii.rst")
     assert list(rst.colnames) == ["targetname", "epoch", "mag", "err_abs",
                                   "err_pho", "filter", "band", "texp",
                                   "observatory"]
     assert len(rst) == int(good.sum())
     assert set(rst["observatory"]) == {"I40"}
 
-    alcdef = (work / "lightcurves/1997_NC1_alcdef.txt").read_text()
+    alcdef = deliverable("1997_NC1_*_alcdef.txt").read_text()
     assert alcdef.startswith("STARTMETADATA")
     assert "ENDDATA" in alcdef
     assert alcdef.count("DATA=") == int(good.sum())
     assert "DIFFERMAGS=TRUE" in alcdef          # broeg is relative
 
-    with np.load(work / "lightcurves/1997_NC1.npz") as npz:
+    with np.load(deliverable("1997_NC1_*.npz")) as npz:
         assert npz["time"].shape == (12,)
         assert npz["binned_time"].size >= 1
         assert int(npz["best_aperture"]) >= 0

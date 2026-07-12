@@ -262,14 +262,25 @@ Details worth knowing:
 
 ## Exports
 
-Next to each configured target's `lightcurves/<slug>.ecsv`:
+The pipeline's *products of record* keep stable machine names
+(`lightcurves/<slug>.ecsv`, `<slug>.control.ecsv`) — they are the files-as-API
+the steps read. The *deliverables* you take away carry an informative
+**night stem**: `<id>_<IAU code>_<night date>_<filter>` — e.g.
+`15624_I40_2026-07-09_R.rst`. The date is the **start of the night**
+(anything between one UT noon and the next gets the evening's date), so an
+after-midnight-UT start still carries the previous day, matching the usual
+night-folder convention. Next to each configured target's `.ecsv`:
 
-- `<slug>.rst` — `targetname epoch mag err_abs err_pho filter band texp
+- `<stem>.rst` — `targetname epoch mag err_abs err_pho filter band texp
   observatory`, the format `phot_lightcurves` reads. Relative methods leave
   `err_abs`/`band` empty on purpose (no photometric calibration).
-- `<slug>_alcdef.txt` — one ALCDEF v2 session (`[metadata]` fills observer,
+- `<stem>_alcdef.txt` — one ALCDEF v2 session (`[metadata]` fills observer,
   contact and telescope fields; `DIFFERMAGS` reflects the method).
-- `<slug>.npz` — arrays incl. the beta-inflated binned curve.
+- `<stem>.npz` — arrays incl. the beta-inflated binned curve.
+
+The diagnostics figure (`report/<stem>.png`) and the movie
+(`report/<stem>.mp4`) use the same stem; the manifest records each target's
+stem under the lightcurve step's metrics.
 
 ## Caches and offline re-runs
 
