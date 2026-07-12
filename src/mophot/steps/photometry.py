@@ -21,8 +21,8 @@ from astropy.wcs import WCS
 from ..config import config_hash
 from ..logs import logger
 from ..noise import NoiseParams, ccd_relative_variance
-from ..phot import detect
-from ..phot.apertures import stadium_photometry
+from ..phot import detect, trailfit
+from ..phot.apertures import segment_distance, stadium_area, stadium_photometry
 from .base import Context, StepError
 from .ingest import sanitize_wcs_header
 
@@ -39,6 +39,8 @@ CONTAM_FWHM = 2.5             # a source this close (x FWHM) flags contamination
 ASTEROID_EXCLUDE_FWHM = 3.0   # detections this close to any track -> near_target
 TRAIL_MIN_FWHM = 0.3          # auto mode: capsule when trail exceeds this x FWHM
 SELF_MATCH_FWHM = 0.75        # a detection this close to the target IS the target
+APCORR_STARS = 15             # bright stars per frame for the model-flux tie
+APCORR_ISOLATION_FWHM = 4.0   # they must have no neighbour within this x FWHM
 
 
 def _ladder(config, fwhm, pixscale):
@@ -94,8 +96,8 @@ def _quiet_worker():
 def _measure_one(args):
     """Worker: measure one frame (field sources + every target). Pure data in
     and out so it survives pickling into a process pool on Windows."""
-    (path, sub_path, fwhm, radii_px, trail_mode, targets, sub_slugs, ref_ap,
-     params_dict) = args
+    (path, sub_path, fwhm, bkg_rms, radii_px, trail_mode, targets, sub_slugs,
+     ref_ap, params_dict) = args
     params = NoiseParams(**params_dict)
 
     with fits.open(path, memmap=False) as hdul:
@@ -151,6 +153,10 @@ def _measure_one(args):
         mid = np.array([(tgt["x0"] + tgt["x1"]) / 2, (tgt["y0"] + tgt["y1"]) / 2])
         p0 = np.array([tgt["x0"], tgt["y0"]]) + (np.asarray(xy) - mid)
         p1 = np.array([tgt["x1"], tgt["y1"]]) + (np.asarray(xy) - mid)
+        # the pixel count of the aperture actually used: the stadium for a
+        # capsule (pi r^2 alone underestimates a long trail's sky noise ~2x)
+        trail_len = float(np.hypot(*(p1 - p0))) if trailed else 0.0
+        n_pix_t = stadium_area(radii_px, trail_len) if trailed else n_pix
 
         def _forced(img):
             if not tgt["in_fov"]:
@@ -174,19 +180,41 @@ def _measure_one(args):
             subtracted = True
             with np.errstate(invalid="ignore"):
                 oerr = np.abs(oflux) * np.sqrt(ccd_relative_variance(
-                    np.abs(oflux), n_pix, n_ann,
+                    np.abs(oflux), n_pix_t, n_ann,
                     osky if np.isfinite(osky) else 0.0, params))
             flux_orig = float(oflux[ref_ap])
             flux_err_orig = float(oerr[ref_ap])
 
+        # contamination geometry follows the aperture: for a capsule both
+        # the proximity test and the self-match use the distance to the
+        # trail SEGMENT — a long trail's own (elongated) detection centroids
+        # away from the midpoint and must not flag itself, while a star near
+        # either end of the capsule does contaminate it
+        if trailed and len(coords):
+            prox = segment_distance(coords[:, 0], coords[:, 1], p0, p1)
+        else:
+            prox = dist
         contaminated = bool(np.any(
-            (dist < CONTAM_FWHM * fwhm) & (dist > SELF_MATCH_FWHM * fwhm)))
+            (prox < CONTAM_FWHM * fwhm) & (prox > SELF_MATCH_FWHM * fwhm)))
         # noise always uses the original sky level: subtraction removes the
         # sky pedestal (and the star), not their Poisson noise
         with np.errstate(invalid="ignore"):
             terr = np.abs(tflux) * np.sqrt(ccd_relative_variance(
-                np.abs(tflux), n_pix, n_ann,
+                np.abs(tflux), n_pix_t, n_ann,
                 osky if np.isfinite(osky) else 0.0, params))
+
+        # matched-filter trail photometry (§12.2 phase 1): the Gaussian x
+        # line model amplitude on the same image the aperture measured
+        # (the difference image when the subtract step ran)
+        mf = {"flux": np.nan, "flux_err": np.nan, "sky": np.nan,
+              "chi": np.nan, "d_along": np.nan, "d_cross": np.nan}
+        if kind == "capsule" and tgt["in_fov"]:
+            img_mf = data_sub if subtracted else data
+            mf = trailfit.fit_trail(
+                np.asarray(img_mf, dtype=float), p0, p1, fwhm / 2.355,
+                bkg_rms=bkg_rms, gain=params.gain,
+                sources_xy=coords, mask_radius=CONTAM_FWHM * fwhm)
+
         target_rows.append({
             "target": tgt["target"], "file": path, "sky": float(osky),
             "aperture_kind": kind, "valid": valid, "contaminated": contaminated,
@@ -195,12 +223,37 @@ def _measure_one(args):
             "x_used": float(xy[0]), "y_used": float(xy[1]),
             "refined": bool(tgt["refined"]),
             "flux": tflux, "flux_err": terr,
+            "flux_mf": float(mf["flux"]), "flux_mf_err": float(mf["flux_err"]),
+            "mf_chi": float(mf["chi"]), "mf_dalong": float(mf["d_along"]),
+            "mf_dcross": float(mf["d_cross"]),
         })
+
+    # per-frame per-rung aperture corrections: point-model fits on bright,
+    # isolated, unsaturated stars tie the matched-filter fluxes to the
+    # aperture-ladder system the comps are measured in (§12.2). Only when a
+    # target actually got a matched-filter measurement this frame.
+    apcorr = np.full(len(radii_px), np.nan)
+    if (len(coords) >= 3
+            and any(np.isfinite(t["flux_mf"]) for t in target_rows)):
+        cand = ~near_target & ~near_edge & (peaks < detect.SATURATED)
+        ids = np.flatnonzero(cand)
+        if len(ids):
+            d2 = ((coords[ids, 0][:, None] - coords[:, 0][None, :]) ** 2
+                  + (coords[ids, 1][:, None] - coords[:, 1][None, :]) ** 2)
+            d2[np.arange(len(ids)), ids] = np.inf          # not itself
+            iso = d2.min(axis=1) > (APCORR_ISOLATION_FWHM * fwhm) ** 2
+            ids = ids[iso]
+        ids = ids[np.argsort(peaks[ids])[::-1][:APCORR_STARS]]
+        if len(ids) >= 3:
+            apcorr, _n = trailfit.point_apcorr(
+                np.asarray(data, dtype=float), coords[ids], flux[ids],
+                fwhm / 2.355, bkg_rms=bkg_rms, gain=params.gain)
 
     return {
         "file": path, "xy": coords, "radec": radec, "peak": peaks,
         "flux": flux, "sky": sky, "near_target": near_target,
         "near_edge": near_edge, "radii_px": radii_px, "targets": target_rows,
+        "apcorr": apcorr,
     }
 
 
@@ -252,7 +305,8 @@ def run(ctx: Context) -> dict:
         if sub_slugs and "file_sub" in frames.colnames:
             s = str(frame["file_sub"])
             sub_path = s if s and s != "--" else ""
-        jobs.append((frame["file"], sub_path, fwhm, radii_px, trail_mode,
+        jobs.append((frame["file"], sub_path, fwhm,
+                     float(frame["bkg_rms"]), radii_px, trail_mode,
                      targets, sub_slugs, ref_ap, params_dict))
 
     n_jobs = max(1, int(ctx.config.photometry.n_jobs))
@@ -277,6 +331,7 @@ def run(ctx: Context) -> dict:
         arrays[f"f{i:05d}_near_target"] = r["near_target"]
         arrays[f"f{i:05d}_near_edge"] = r["near_edge"]
         arrays[f"f{i:05d}_radii"] = r["radii_px"]
+        arrays[f"f{i:05d}_apcorr"] = r["apcorr"]
     np.savez_compressed(ctx.store.prepare("phot/sources.npz"), **arrays)
 
     rows = []
@@ -285,7 +340,9 @@ def run(ctx: Context) -> dict:
             row = {k: tgt[k] for k in ("target", "file", "sky", "aperture_kind",
                                        "valid", "contaminated", "subtracted",
                                        "flux_orig", "flux_err_orig", "x_used",
-                                       "y_used", "refined")}
+                                       "y_used", "refined", "flux_mf",
+                                       "flux_mf_err", "mf_chi", "mf_dalong",
+                                       "mf_dcross")}
             for a in range(n_ap):
                 row[f"flux_{a}"] = float(tgt["flux"][a])
                 row[f"flux_err_{a}"] = float(tgt["flux_err"][a])

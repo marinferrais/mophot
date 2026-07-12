@@ -135,6 +135,33 @@ aperture is recorded in the table metadata (`forced_aperture_arcsec`). All
 four methods honour the forced aperture. (`fixed_aperture_px` still exists
 for a fixed *pixel* ladder; set only one of the two.)
 
+## Trailed targets and matched-filter photometry
+
+A fast mover trails during the exposure; the pipeline measures it with a
+**capsule** aperture by default (`[photometry] trail = auto|on|off`), with
+the trail geometry taken from the ephemeris rates — nothing is fitted. For
+*faint* trailed targets there is a higher-SNR option: **matched-filter
+trail photometry**. The photometry step always fits the trail model
+(a Gaussian PSF from the frame's measured FWHM, convolved with the known
+trail line) to every capsule-measured target and records `flux_mf`,
+`flux_mf_err`, `mf_chi` (~1 = clean fit), `mf_dalong` and `mf_dcross` (px
+offsets of the best fit along/across the trail — ephemeris-timing and
+astrometry diagnostics) in `phot/targets.ecsv`. To *use* it:
+
+```toml
+[lightcurve]
+flux_model = "trail_psf"
+```
+
+The model fluxes are tied to the comparison stars' aperture system by
+per-frame point-source fits on bright field stars (recorded in
+`sources.npz`), so every calibration method works unchanged; frames without
+a usable fit fall back to the aperture value. The gain grows with trail
+length — negligible under ~2 FWHM, ~×1.4 at 7 FWHM, ~×1.7 at 15 FWHM of
+trail (half a magnitude of effective depth) — so it is the right tool for
+fast faint NEAs and pointless for slow bright targets. Switching costs one
+`--from lightcurve` re-run.
+
 ## Errors and flags
 
 Two error columns, kept separate end to end (§13): `err_pho` is the

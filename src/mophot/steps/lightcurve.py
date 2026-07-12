@@ -108,6 +108,33 @@ def run(ctx: Context) -> dict:
     cfg_hash = config_hash(ctx.config, SECTIONS)
     med_fwhm = float(np.nanmedian(fwhm))
 
+    # matched-filter trail photometry (§12.2): per-frame per-rung aperture
+    # corrections turn the model flux into a virtual ladder on the same
+    # system as the comps; frames without a fit keep the aperture value
+    if cfg.flux_model not in ("aperture", "trail_psf"):
+        raise StepError(f"[lightcurve] flux_model must be aperture|trail_psf,"
+                        f" not {cfg.flux_model!r}")
+    apc = None
+    if cfg.flux_model == "trail_psf":
+        with np.load(ctx.store.path("phot/sources.npz")) as npz:
+            npz_files = list(npz["files"])
+            key0 = "f00000_apcorr"
+            if key0 not in npz:
+                raise StepError("phot/sources.npz has no aperture corrections"
+                                " - rerun the photometry step for trail_psf")
+            apc = np.full((n_ap, n_time), np.nan)
+            for i, f in enumerate(npz_files):
+                if f in order:
+                    apc[:, order[f]] = npz[f"f{i:05d}_apcorr"]
+        # the NIGHT-median correction per rung: per-frame estimates carry
+        # the star-sample noise straight into the curve, and on the
+        # FWHM-scaled ladder the capture fraction at a rung is nearly
+        # seeing-invariant anyway (r = k x FWHM), so the median is both
+        # quieter and right
+        with np.errstate(invalid="ignore"):
+            apc_med = np.nanmedian(apc, axis=1)
+        apc = np.where(np.isfinite(apc), apc_med[:, None], np.nan)
+
     # comet mode (§12.2): force the reported aperture nearest the requested
     # on-sky radius instead of minimising scatter over the ladder
     forced_ap = None
@@ -143,6 +170,21 @@ def run(ctx: Context) -> dict:
         for a in range(n_ap):
             tgt_flux[a, idx] = np.asarray(rows[f"flux_{a}"], dtype=float)
             tgt_err[a, idx] = np.asarray(rows[f"flux_err_{a}"], dtype=float)
+        # trail_psf: substitute the matched-filter virtual ladder where a
+        # model fit and that frame's aperture corrections both exist
+        n_mf = 0
+        if apc is not None and "flux_mf" in rows.colnames:
+            fmf = np.asarray(rows["flux_mf"], dtype=float)
+            emf = np.asarray(rows["flux_mf_err"], dtype=float)
+            good_mf = np.isfinite(fmf) & np.isfinite(emf) & (emf > 0)
+            cols = idx[good_mf]
+            if len(cols):
+                have = np.isfinite(apc[:, cols])
+                virt = fmf[good_mf][None, :] * apc[:, cols]
+                verr = emf[good_mf][None, :] * apc[:, cols]
+                tgt_flux[:, cols] = np.where(have, virt, tgt_flux[:, cols])
+                tgt_err[:, cols] = np.where(have, verr, tgt_err[:, cols])
+                n_mf = int(np.isfinite(apc[ref_ap, cols]).sum())
         valid = np.zeros(n_time, dtype=bool)
         valid[idx] = np.asarray(rows["valid"], dtype=bool)
         contaminated = np.zeros(n_time, dtype=bool)
@@ -258,6 +300,9 @@ def run(ctx: Context) -> dict:
             "scatter_mmag": scatter_mmag, "rescaled": rescaled,
             "beta": round(float(beta), 3), "sigma_red": float(sigma_red),
         })
+        lc.meta["flux_model"] = cfg.flux_model
+        if apc is not None:
+            lc.meta["n_mf_points"] = n_mf
         if forced_ap is not None:
             lc.meta["forced_aperture_arcsec"] = cfg.aperture_arcsec
         if "zp_single" in curve.extras:

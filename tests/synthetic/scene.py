@@ -110,6 +110,8 @@ def make_night(
     coma_sigma_px=None,          # extended coma width -> target is not a point source
     bright_flux=None,            # override star 0's flux (a saturated comp;
                                  # do not combine with variable_star)
+    trail_substeps=1,            # > 1 -> render the target as a real trail
+                                 # (PSF sub-steps over the open-shutter motion)
     transparency_amp=0.05,       # per-frame throughput variations
     field_drift_step=(0.0, 0.0),  # px/frame star drift (non-sidereal tracking)
     object_name="1997 NC1",
@@ -207,6 +209,14 @@ def make_night(
                 shape, tx, ty, tflux[i] * COMA_NUCLEUS_FRAC, sig_i)
             img += transparency[i] * _gaussian(
                 shape, tx, ty, tflux[i] * (1.0 - COMA_NUCLEUS_FRAC), coma_sig)
+        elif trail_substeps and trail_substeps > 1:
+            # a real trail: the sky rate over the open-shutter fraction of
+            # the cadence, sampled at sub-step midpoints (continuum limit)
+            vec = step * (exptime / cadence_s)
+            for fsub in (np.arange(trail_substeps) + 0.5) / trail_substeps - 0.5:
+                img += transparency[i] * _gaussian(
+                    shape, tx + vec[0] * fsub, ty + vec[1] * fsub,
+                    tflux[i] / trail_substeps, sig_i)
         else:
             img += transparency[i] * _gaussian(shape, tx, ty, tflux[i], sig_i)
         img += rng.normal(0, read_noise_adu, size=shape)

@@ -62,9 +62,15 @@ def solve(bundle: Bundle) -> Curve:
     r_out = np.maximum(8.0 * bundle.fwhm, r_in + 3.0 * bundle.fwhm)
     n_ann = np.maximum(np.pi * (r_out ** 2 - r_in ** 2), 1.0)
     w = np.asarray(weights[best][:n_comp], dtype=float)
+    # the target term uses the measurement's own error: identical to the CCD
+    # model for aperture fluxes (photometry computed tgt_err that way), and
+    # the honest (smaller) fit error for matched-filter fluxes (§12.2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_rel = np.abs(bundle.tgt_err[best] / bundle.tgt_flux[best])
     rel, _terms = differential_error_budget(
         bundle.tgt_flux[best], bundle.tgt_sky, bundle.comp_flux[best],
-        bundle.comp_sky, w, n_pix, n_ann, bundle.scint, bundle.params)
+        bundle.comp_sky, w, n_pix, n_ann, bundle.scint, bundle.params,
+        target_rel=t_rel)
     err_pho = 1.0857 * rel
     err_pho[~np.isfinite(mag)] = np.nan
 

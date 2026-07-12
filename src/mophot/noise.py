@@ -212,7 +212,8 @@ def comparison_variability_index(comp_flux, comp_sky, n_pix, n_ann, scint, param
 
 
 def differential_error_budget(target_flux, target_sky, comp_flux, comp_sky,
-                              weights, n_pix, n_ann, scint, params):
+                              weights, n_pix, n_ann, scint, params,
+                              target_rel=None):
     """A-priori relative uncertainty of the differential flux F_T / C.
 
     Was the core of ``phot_diff.noise.differential_errors``, now on plain
@@ -244,8 +245,14 @@ def differential_error_budget(target_flux, target_sky, comp_flux, comp_sky,
     n_ann = np.asarray(n_ann, dtype=float)
     scint = np.asarray(scint, dtype=float)
 
-    # 1) target shot+sky+RN term
-    vt = ccd_relative_variance(target_flux, n_pix, n_ann, target_sky, params)
+    # 1) target shot+sky+RN term - or, when the measurement carries its own
+    #    relative error (the matched-filter fit of §12.2, whose noise area is
+    #    the trail footprint rather than the aperture), that error directly
+    if target_rel is not None:
+        vt = np.asarray(target_rel, dtype=float) ** 2
+    else:
+        vt = ccd_relative_variance(target_flux, n_pix, n_ann, target_sky,
+                                   params)
 
     # 2) comparison-ensemble term, weighted as the artificial LC actually was,
     #    using each comp's own background (not the target's)
