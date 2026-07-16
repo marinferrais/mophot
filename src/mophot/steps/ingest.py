@@ -151,6 +151,7 @@ def run(ctx: Context) -> dict:
             "ellipticity": np.nan, "bkg_median": np.nan, "bkg_rms": np.nan,
             "nstars": 0, "sat_frac": np.nan, "wcs_ok": False,
             "pixscale_arcsec": np.nan,
+            "plate_solved": False, "wcs_rms_arcsec": np.nan, "wcs_nmatch": -1,
             "quality_weight": 0.0, "rejected": True, "reject_reason": "",
         }
         try:
@@ -195,6 +196,21 @@ def run(ctx: Context) -> dict:
         if row["wcs_ok"]:
             row["pixscale_arcsec"] = float(
                 np.mean(proj_plane_pixel_scales(wcs)) * 3600.0)
+
+        # plate-solve provenance stamped by phot_calib at solve time
+        # (PLTSOLVD / WCSRMS / WCSNMTCH): carried into frames.ecsv so
+        # astrometric quality can be read from the product instead of
+        # re-derived (the phot_calib hand-off contract, its DESIGN §13).
+        # Absent on frames solved elsewhere — the defaults say "unknown".
+        row["plate_solved"] = bool(header.get("PLTSOLVD", False))
+        try:
+            row["wcs_rms_arcsec"] = float(header.get("WCSRMS", np.nan))
+        except (TypeError, ValueError):
+            pass
+        try:
+            row["wcs_nmatch"] = int(header.get("WCSNMTCH", -1))
+        except (TypeError, ValueError):
+            pass
         row["bkg_median"], row["bkg_rms"], row["sat_frac"] = detect.frame_stats(data)
         coords, _, row["ellipticity"] = detect.detect_sources(data)
         row["nstars"] = len(coords)
@@ -257,7 +273,7 @@ def run(ctx: Context) -> dict:
         if reason:
             log.warning("rejected (%s): %d frame(s)", reason,
                         int((frames["reject_reason"] == reason).sum()))
-    return {
+    metrics = {
         "n_frames": len(frames),
         "n_rejected": n_rej,
         "observatory": observatory,
@@ -265,3 +281,19 @@ def run(ctx: Context) -> dict:
         "median_fwhm_px": round(med_fwhm, 2),
         "primary_target": target_slug(primary),
     }
+
+    # surface the phot_calib astrometric QC when the frames carry it
+    solved = np.asarray(frames["plate_solved"], dtype=bool)
+    if solved.any():
+        metrics["n_platesolved"] = int(solved.sum())
+        rms = np.asarray(frames["wcs_rms_arcsec"], dtype=float)[solved]
+        if np.isfinite(rms).any():
+            median_rms = float(np.nanmedian(rms))
+            metrics["median_wcs_rms_arcsec"] = round(median_rms, 3)
+            log.info('plate-solve provenance: %d/%d frames stamped, '
+                     'median WCS RMS %.2f"', int(solved.sum()), len(frames),
+                     median_rms)
+        else:
+            log.info("plate-solve provenance: %d/%d frames stamped",
+                     int(solved.sum()), len(frames))
+    return metrics

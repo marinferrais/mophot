@@ -42,7 +42,7 @@ in the worker processes too. Genuinely informative astropy warnings
 
 | step | reads | writes | re-run cost |
 |---|---|---|---|
-| 1 `ingest` | FITS headers + pixels | `frames.ecsv` (times, band, airmass, WCS validity, FWHM, background, QC rejects + quality weights) | cheap |
+| 1 `ingest` | FITS headers + pixels | `frames.ecsv` (times, band, airmass, WCS validity + phot_calib's solve provenance when stamped, FWHM, background, QC rejects + quality weights) | cheap |
 | 2 `track` | headers, Horizons/positions | `track.ecsv` (frame × target: RA/Dec, x/y, rates, trail endpoints, in-FOV) | cheap (cached queries) |
 | 2b `subtract` *(optional, off by default)* | pixels, `track.ecsv` | `subtract/template.fits`, per-frame difference images + `file_sub` in `frames.ecsv` | expensive (image work) |
 | 3 `photometry` | pixels | `phot/sources.npz` (every detection × full aperture ladder), `phot/targets.ecsv` (forced target photometry) | **expensive** (`[photometry] n_jobs` parallelises) |

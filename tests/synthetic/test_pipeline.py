@@ -174,3 +174,36 @@ def test_video_requires_pipeline_products(toy_night, capsys):
     # they fail with the usual missing-dependency message
     assert main(["video", str(toy_night)]) == 1
     assert "needs 'lightcurve'" in capsys.readouterr().err
+
+
+def test_ingest_reads_platesolve_provenance(toy_scene, work_dir):
+    """Frames stamped by phot_calib at solve time (PLTSOLVD / WCSRMS /
+    WCSNMTCH) carry their astrometric QC into frames.ecsv and the ingest
+    metrics — the hand-off contract (phot_calib DESIGN §13). Unstamped
+    frames keep the 'unknown' defaults, so mixed nights work."""
+    import numpy as np
+    from astropy.io import fits
+    from astropy.table import Table
+
+    config, _ = toy_scene
+    frame_files = sorted((config.parent / "data").glob("*.fits"))
+    assert len(frame_files) == 5
+    for f in frame_files[:3]:  # stamp only some: a mixed night must work
+        fits.setval(f, "PLTSOLVD", value=True)
+        fits.setval(f, "WCSRMS", value=0.21)
+        fits.setval(f, "WCSNMTCH", value=17)
+
+    assert main(["ingest", str(config)]) == 0
+
+    frames = Table.read(work_dir / "frames.ecsv", format="ascii.ecsv")
+    solved = np.asarray(frames["plate_solved"], dtype=bool)
+    assert int(solved.sum()) == 3
+    assert np.allclose(frames["wcs_rms_arcsec"][solved], 0.21)
+    assert all(frames["wcs_nmatch"][solved] == 17)
+    # unstamped frames say "unknown", not zero
+    assert np.all(np.isnan(np.asarray(frames["wcs_rms_arcsec"][~solved], dtype=float)))
+    assert all(frames["wcs_nmatch"][~solved] == -1)
+
+    metrics = read_manifest(work_dir)["steps"]["ingest"]["metrics"]
+    assert metrics["n_platesolved"] == 3
+    assert metrics["median_wcs_rms_arcsec"] == 0.21
