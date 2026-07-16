@@ -33,3 +33,8 @@ packages = ["src/mophot"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# Pinned so local `ruff` and CI agree (default E/F rules; line length is
+# advisory only until a formatter pass is decided suite-wide).
+[tool.ruff]
+line-length = 100

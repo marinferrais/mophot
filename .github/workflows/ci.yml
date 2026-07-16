@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  MPLBACKEND: Agg
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Sync environment (project + test extra)
+        run: uv sync --extra test
+
+      - name: Lint (ruff)
+        run: uvx ruff check .
+
+      - name: Tests (offline; golden datasets are env-gated and skipped)
+        run: uv run pytest -q

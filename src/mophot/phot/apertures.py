@@ -84,7 +84,8 @@ def stadium_photometry(data, p0, p1, radii, annulus_out, fwhm,
     r_out = max(annulus_out * fwhm, float(np.max(radii)) + 3.0 * fwhm)
 
     # bounding box around the whole stadium + annulus
-    xs = [p0[0], p1[0]]; ys = [p0[1], p1[1]]
+    xs = [p0[0], p1[0]]
+    ys = [p0[1], p1[1]]
     x0 = int(np.clip(np.floor(min(xs) - r_out - 1), 0, w - 1))
     x1 = int(np.clip(np.ceil(max(xs) + r_out + 1), 1, w))
     y0 = int(np.clip(np.floor(min(ys) - r_out - 1), 0, h - 1))

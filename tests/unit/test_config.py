@@ -182,3 +182,23 @@ def test_template_parses_with_defaults(tmp_path):
     config = Config.from_toml(write_config(tmp_path, TEMPLATE))
     assert config.calibrate.method == "zeropoint"
     assert config.primary.provider == "horizons"
+
+
+def test_half_set_fixed_position_rejected(tmp_path):
+    # ra without dec (or vice versa) used to fall back silently to the
+    # horizons provider; a half-set fixed position is a config error
+    body = """
+[paths]
+files = 'data/*.fits'
+
+[[targets]]
+id = "V0533 Her"
+ra = 271.8
+"""
+    with pytest.raises(ValueError, match="only one of ra/dec"):
+        Config.from_toml(write_config(tmp_path, body))
+    # the dec-only variant fails the same way
+    with pytest.raises(ValueError, match="only one of ra/dec"):
+        Config.from_toml(
+            write_config(tmp_path, body.replace("ra = 271.8", "dec = 28.9"))
+        )

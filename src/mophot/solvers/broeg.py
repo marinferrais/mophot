@@ -15,7 +15,7 @@ import numpy as np
 from eloy import flux as eloy_flux
 
 from ..noise import differential_error_budget
-from .base import Bundle, Curve, aperture_mask, best_by_scatter, make_control
+from .base import Bundle, Curve, aperture_mask, make_control
 
 
 def broeg_diff(bundle: Bundle):

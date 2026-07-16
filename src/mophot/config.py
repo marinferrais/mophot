@@ -262,6 +262,16 @@ class Config:
         slugs = [target_slug(t.id) for t in config.targets]
         if len(set(slugs)) != len(slugs):
             raise ValueError(f"{path}: duplicate target ids/slugs: {slugs}")
+        for i, t in enumerate(config.targets):
+            # ra XOR dec set (NaN check, same idiom as TargetConfig.provider):
+            # half a fixed position would otherwise silently fall back to the
+            # horizons provider and query an ephemeris for a fixed star
+            if (t.ra == t.ra) != (t.dec == t.dec):
+                raise ValueError(
+                    f"{path}: [[targets]] #{i} ({t.id or 'unnamed'}) sets only "
+                    f"one of ra/dec; a fixed target needs both, an ephemeris "
+                    f"target neither"
+                )
         return config
 
     # -- overrides ---------------------------------------------------------

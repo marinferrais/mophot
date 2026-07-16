@@ -15,7 +15,6 @@ import numpy as np
 import pytest
 from astropy.table import Table
 
-import mophot.ephemeris as eph_mod
 import mophot.steps.track as track_step
 from mophot.cli import main
 from scene import make_night, write_positions_file

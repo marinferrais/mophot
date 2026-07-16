@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from mophot import registry as reg_mod
-from mophot.registry import Registry, clear_cache, load_registry, resolve_observatory
+from mophot.registry import clear_cache, load_registry, resolve_observatory
 
 
 @pytest.fixture(autouse=True)

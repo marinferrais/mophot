@@ -36,7 +36,7 @@ from ..calib.ensemble import (assemble_matrix, cull_blends, fill_gaps,
 from ..calib.ubercal import chain_detections, ubercal_fixed, ubercal_solve
 from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
                                zeropoints_matrix)
-from ..config import config_hash, target_slug
+from ..config import config_hash
 from ..logs import logger
 from ..noise import NoiseParams, ccd_relative_variance, comparison_variability_index
 from .base import Context, StepError
