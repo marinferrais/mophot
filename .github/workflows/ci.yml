@@ -19,6 +19,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # mophot depends on the sibling photsuite-core via a local path source
+      # (tool.uv.sources). CI must have it checked out next to this repo;
+      # adjust `repository:` if the sibling lives elsewhere.
+      - name: Check out photsuite_core (sibling dependency)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/photsuite_core
+          path: _sibling_photsuite_core
+
+      - name: Position the sibling where tool.uv.sources expects it
+        shell: bash
+        run: mv _sibling_photsuite_core ../photsuite_core
+
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:

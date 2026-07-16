@@ -10,9 +10,11 @@ from mophot.registry import clear_cache, load_registry, resolve_observatory
 
 @pytest.fixture(autouse=True)
 def isolated_registry(monkeypatch, tmp_path):
-    """No env var, no ~/.config file, fresh cache for every test."""
+    """No env vars, no ~/.config files (own or suite-wide), fresh cache."""
     monkeypatch.delenv("MOPHOT_OBSERVATORIES", raising=False)
+    monkeypatch.delenv("PHOTSUITE_OBSERVATORIES", raising=False)
     monkeypatch.setattr(reg_mod, "_USER_HOME", tmp_path / "nonexistent.toml")
+    monkeypatch.setattr(reg_mod, "SHARED_USER_CONFIG", tmp_path / "no-shared.toml")
     clear_cache()
     yield
     clear_cache()

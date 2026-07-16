@@ -27,10 +27,13 @@ def test_is_comet():
 
 
 def test_resolve_target_comets_and_no_rocks(monkeypatch):
+    from photsuite_core import naming as core_naming
+
     assert resolve_target("0010P") == "10P"
     assert resolve_target("C/2023 A3") == "C/2023 A3"
-    # without rocks, asteroid names pass through untouched
-    monkeypatch.setattr(eph_mod, "rocks", None)
+    # without rocks, asteroid names pass through untouched (resolution lives
+    # in photsuite_core.naming now; the stub goes there)
+    monkeypatch.setattr(core_naming, "rocks", None)
     assert resolve_target("1997 NC1") == "1997 NC1"
     assert eph_mod.format_target_name("1997 NC1") == "1997 NC1"
     assert eph_mod.format_target_name("0010P") == "10P"

@@ -31,9 +31,18 @@ import re
 import tomllib
 from pathlib import Path
 
+from photsuite_core.registry import (
+    SHARED_ENV_VAR,
+    SHARED_USER_CONFIG,
+    bundled_observatories,
+)
+from photsuite_core.registry import deep_merge as _deep_merge
+from photsuite_core.registry import read_toml as _read_toml
+
 from .noise import NoiseParams
 
-_BUNDLED = Path(__file__).with_name("data") / "observatories.toml"
+# the suite's single bundled registry (photsuite_core ships it)
+_BUNDLED = bundled_observatories()
 _ENV_VAR = "MOPHOT_OBSERVATORIES"
 _USER_HOME = Path.home() / ".config" / "mophot" / "observatories.toml"
 
@@ -42,29 +51,17 @@ _GENERIC_FALLBACK = {"gain": 1.0, "read_noise": 10.0, "elevation_m": 0.0}
 
 
 def user_config_path(explicit=None):
-    """Return the override-file path actually in effect (or None), following the
-    documented precedence: explicit path > ``$MOPHOT_OBSERVATORIES`` > the
-    per-user ``~/.config`` file. Only existing files are considered."""
-    for cand in (explicit, os.environ.get(_ENV_VAR), _USER_HOME):
+    """Return the override-file path actually in effect (or None), following
+    the documented precedence: explicit path > ``$MOPHOT_OBSERVATORIES`` >
+    ``$PHOTSUITE_OBSERVATORIES`` (suite-wide) > the per-user ``~/.config``
+    files (mophot's own, then the suite-wide one). Only existing files are
+    considered."""
+    candidates = (explicit, os.environ.get(_ENV_VAR), os.environ.get(SHARED_ENV_VAR),
+                  _USER_HOME, SHARED_USER_CONFIG)
+    for cand in candidates:
         if cand and Path(cand).is_file():
             return str(Path(cand))
     return None
-
-
-def _deep_merge(base, over):
-    """Recursively merge ``over`` into ``base`` (in place). Nested tables merge
-    key-wise; scalars and lists from ``over`` replace those in ``base``."""
-    for key, val in over.items():
-        if key in base and isinstance(base[key], dict) and isinstance(val, dict):
-            _deep_merge(base[key], val)
-        else:
-            base[key] = val
-    return base
-
-
-def _read_toml(path):
-    with open(path, "rb") as fh:
-        return tomllib.load(fh)
 
 
 @functools.lru_cache(maxsize=16)

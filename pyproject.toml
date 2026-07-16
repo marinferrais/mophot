@@ -18,6 +18,10 @@ dependencies = [
     "scipy>=1.11",
     "eloy>=0.0.11b0",
     "matplotlib>=3.7",
+    # shared suite core: registry mechanics + bundled observatories.toml,
+    # rocks naming, logging building blocks. Resolved from the sibling
+    # checkout via [tool.uv.sources] until it is published.
+    "photsuite-core>=0.1",
     "reproject>=0.13",
     "photutils>=1.10",
 ]
@@ -28,6 +32,11 @@ rocks = ["space-rocks>=1.9"]
 
 [project.scripts]
 mophot = "mophot.cli:main"
+
+[tool.uv.sources]
+# Local development: resolve the shared core from the checkout next to this
+# repo (the phot_colors pattern). CI checks it out into ../photsuite_core.
+photsuite-core = { path = "../photsuite_core", editable = true }
 
 [tool.hatch.version]
 path = "src/mophot/__init__.py"

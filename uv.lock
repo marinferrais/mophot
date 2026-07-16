@@ -1341,6 +1341,7 @@ dependencies = [
     { name = "eloy" },
     { name = "matplotlib" },
     { name = "numpy" },
+    { name = "photsuite-core" },
     { name = "photutils" },
     { name = "reproject" },
     { name = "scipy" },
@@ -1364,6 +1365,7 @@ requires-dist = [
     { name = "eloy", specifier = ">=0.0.11b0" },
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "photsuite-core", editable = "../photsuite_core" },
     { name = "photutils", specifier = ">=1.10" },
     { name = "reproject", specifier = ">=0.13" },
     { name = "scipy", specifier = ">=1.11" },
@@ -1724,6 +1726,26 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/b2/3a/3f06f34820a31257ddcabdfafc2672c5816be79c7e353b02c1f318daa7d4/partd-1.4.2.tar.gz", hash = "sha256:d022c33afbdc8405c226621b015e8067888173d85f7f5ecebb3cafed9a20f02c", size = 21029, upload-time = "2024-05-06T19:51:41.945Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/71/e7/40fb618334dcdf7c5a316c0e7343c5cd82d3d866edc100d98e29bc945ecd/partd-1.4.2-py3-none-any.whl", hash = "sha256:978e4ac767ec4ba5b86c6eaa52e5a2a3bc748a2ca839e8cc798f1cc6ce6efb0f", size = 18905, upload-time = "2024-05-06T19:51:39.271Z" },
+]
+
+[[package]]
+name = "photsuite-core"
+source = { editable = "../photsuite_core" }
+dependencies = [
+    { name = "numpy" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "space-rocks", marker = "extra == 'rocks'", specifier = ">=1.9" },
+]
+provides-extras = ["rocks"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff", specifier = ">=0.8" },
 ]
 
 [[package]]

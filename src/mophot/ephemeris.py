@@ -28,10 +28,15 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import Table, vstack
 
-try:  # name resolution is optional but nice to have
-    import rocks
-except ImportError:  # pragma: no cover
-    rocks = None
+# target-name resolution is shared suite-wide (photsuite_core.naming: the
+# Jupyter-asyncio guard lives there, rocks stays optional). The names are
+# re-exported so `from mophot.ephemeris import is_comet, ...` keeps working.
+# NOTE: to stub rocks in tests, patch `photsuite_core.naming.rocks`.
+from photsuite_core.naming import (  # noqa: F401  (re-exported API)
+    format_target_name,
+    is_comet,
+    resolve_target,
+)
 
 
 # ephemeris columns the pipeline consumes (§4.2) and therefore caches:
@@ -42,13 +47,6 @@ _CACHE_COLUMNS = ("targetname", "datetime_jd", "RA", "DEC", "RA_rate",
                   "airmass")
 
 
-def is_comet(name):
-    """True for a comet designation: periodic (``'10P'``, ``'0010P'``, ``'3D'``)
-    or provisional (``'C/2023 A3'``, ``'P/2019 ...'``)."""
-    s = str(name).strip()
-    return bool(re.match(r"(?i)^0*\d+[PDI]\b", s) or re.match(r"(?i)^[CPDXA]/", s))
-
-
 def horizons_name(eph):
     """Clean target name from a Horizons ephemerides table (drops the trailing
     parenthetical), e.g. ``'10P/Tempel 2'``."""
@@ -56,43 +54,6 @@ def horizons_name(eph):
         return re.sub(r"\s*\(.*\)\s*$", "", str(eph["targetname"][0])).strip()
     except Exception:
         return None
-
-
-def resolve_target(name):
-    """Resolve a target to its Horizons id.
-
-    Comets are returned as their designation with leading zeros stripped
-    (``'0010P'`` -> ``'10P'``); asteroids are resolved via ``rocks`` when
-    available.
-    """
-    if is_comet(name):
-        return re.sub(r"^0+(?=\d)", "", str(name).strip())
-    if rocks is not None:
-        rid = rocks.id(name)[0]
-        if rid is not None:
-            return rid
-    return name
-
-
-def format_target_name(name):
-    """Human-readable target name.
-
-    Comets keep their designation (``'10P'``); asteroids resolve via ``rocks`` to
-    ``'(44) Nysa'`` (``'(164400) 2005 GN59'`` when only a provisional designation
-    exists, a bare designation if unnumbered). Falls back to the raw input.
-    """
-    if is_comet(name):
-        return resolve_target(name)
-    if rocks is None:
-        return str(name)
-    try:
-        resolved, number = rocks.id(name)
-    except Exception:
-        return str(name)
-    if resolved is None:
-        return str(name)
-    numbered = number is not None and not np.isnan(number)
-    return f"({int(number)}) {resolved}" if numbered else str(resolved)
 
 
 def _fetch_horizons(tid, observatory, jds, chunk_size, comet):
