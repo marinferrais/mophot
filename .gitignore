@@ -13,3 +13,10 @@ build/
 work/
 mophot_*/
 *.log
+
+.tokensave
+CLAUDE.md
+.graphifyignore
+graphify-out/
+.claude/settings.json
+.claude/settings.json.bak
