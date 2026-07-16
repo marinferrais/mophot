@@ -4,7 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mophot"
-version = "0.1.0"
+# version lives once, in src/mophot/__init__.py (__version__); hatchling
+# reads it at build time ([tool.hatch.version] below)
+dynamic = ["version"]
 description = "Moving-object photometry: step-based, resumable, fully logged lightcurve pipeline"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,15 +23,25 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
 # nicer asteroid name resolution in the track step (optional)
 rocks = ["space-rocks>=1.9"]
 
 [project.scripts]
 mophot = "mophot.cli:main"
 
+[tool.hatch.version]
+path = "src/mophot/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/mophot"]
+
+[dependency-groups]
+# dev tooling is a PEP 735 group (installed by `uv sync`), not a published
+# extra: `pip install mophot[test]` should not exist as a "feature"
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

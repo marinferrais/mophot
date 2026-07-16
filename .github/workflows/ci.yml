@@ -24,11 +24,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Sync environment (project + test extra)
-        run: uv sync --extra test
+      - name: Sync environment (project + dev group)
+        run: uv sync
 
       - name: Lint (ruff)
-        run: uvx ruff check .
+        run: uv run ruff check .
 
       - name: Tests (offline; golden datasets are env-gated and skipped)
         run: uv run pytest -q

@@ -31,12 +31,12 @@ Requires Python ≥ 3.11.
 pip install git+https://github.com/marinferrais/mophot.git
 ```
 
-or, from a clone (editable, for development):
+or, from a clone (editable, for development — installs the dev tools too):
 
 ```
 git clone https://github.com/marinferrais/mophot.git
 cd mophot
-pip install -e ".[test]"        # or: uv venv && uv pip install -e ".[test]"
+uv sync                          # or: pip install -e . --group dev  (pip >= 25.1)
 ```
 
 Either way the `mophot` command ends up on your PATH.
@@ -67,6 +67,6 @@ mophot run night.toml --set lightcurve.bin_size=0.003 --from lightcurve
 ## Development
 
 ```
-uv venv && uv pip install -e ".[test]"
-pytest
+uv sync
+uv run pytest
 ```
