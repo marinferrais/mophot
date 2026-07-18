@@ -179,7 +179,7 @@ def test_video_requires_pipeline_products(toy_night, capsys):
 def test_ingest_reads_platesolve_provenance(toy_scene, work_dir):
     """Frames stamped by phot_calib at solve time (PLTSOLVD / WCSRMS /
     WCSNMTCH) carry their astrometric QC into frames.ecsv and the ingest
-    metrics — the hand-off contract (phot_calib DESIGN §13). Unstamped
+    metrics — the phot_calib hand-off contract. Unstamped
     frames keep the 'unknown' defaults, so mixed nights work."""
     import numpy as np
     from astropy.io import fits

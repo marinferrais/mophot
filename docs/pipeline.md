@@ -7,8 +7,9 @@ step-based, resumable and fully logged: each step reads and writes files in
 a *work directory*, so a run can go end-to-end, one step at a time, or
 restart from any step, and every action and number is recorded.
 
-The design rationale lives in [DESIGN.md](../DESIGN.md); this guide is the
-day-to-day reference.
+This guide is the day-to-day reference; [outputs.md](outputs.md) documents
+every file the pipeline writes, and [methods.md](methods.md) how the numbers
+are computed.
 
 ## Quickstart
 
@@ -62,7 +63,8 @@ config section changed, or an upstream step re-ran.
 ## Choosing a method
 
 `[calibrate] method` picks how the comparison light is modelled and whether
-the curve is tied to a catalog (DESIGN.md §5):
+the curve is tied to a catalog (see [methods.md](methods.md) for how each
+one computes its numbers):
 
 | method | comparison model | absolute anchor | use when |
 |---|---|---|---|
@@ -164,7 +166,7 @@ fast faint NEAs and pointless for slow bright targets. Switching costs one
 
 ## Errors and flags
 
-Two error columns, kept separate end to end (§13): `err_pho` is the
+Two error columns, kept separate end to end: `err_pho` is the
 per-point photometric error (CCD model + scintillation, optionally rescaled
 to the observed scatter); `err_abs` is the calibration error (ZP fit or
 single-anchor uncertainty) — empty for relative methods. The red-noise

@@ -1,4 +1,4 @@
-"""The narrow solver protocol (DESIGN.md §5, §12.4).
+"""The narrow solver protocol.
 
 A solver is one function ``solve(bundle) -> Curve``: the ``Bundle`` carries
 everything the persisted tables said (target ladder, comp matrix, per-frame

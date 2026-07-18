@@ -1,7 +1,7 @@
 """Step 5 — lightcurve: combine target photometry x calibration, per target.
 
-DESIGN.md §4.5: the persisted comp matrix / zero points and each target's
-aperture ladder go through the §5 solver matrix (``solvers/``); errors come
+The persisted comp matrix / zero points and each target's
+aperture ladder go through the solver matrix (``solvers/``); errors come
 from the noise model (empirical rescale for the relative part, red-noise
 beta recorded); every point carries the full flag set (string + bitmask);
 the products of record ``lightcurves/<slug>.ecsv`` are written next to

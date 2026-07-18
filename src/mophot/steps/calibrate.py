@@ -1,10 +1,11 @@
 """Step 4 — calibrate: comparison ensemble, catalogs, zero points.
 
-DESIGN.md §4.4, cheaply re-runnable (tables from step 3, never pixels). The
+Cheaply re-runnable (tables from step 3, never pixels). The
 field regime detected by ``track`` decides the assembly:
 
 * **tracked** — a master star list from the richest frame is matched through
-  every frame into a dense ``(aperture, star, time)`` matrix (Approach A);
+  every frame into a dense ``(aperture, star, time)`` matrix (the ensemble
+  approach);
   the catalog methods cross-match it to the reference catalog and fit
   per-(aperture, frame) zero points; ``selfcal`` runs the ubercal on the
   fixed list.

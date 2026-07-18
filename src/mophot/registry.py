@@ -1,9 +1,9 @@
 """Observatory / instrument registry loaded from TOML.
 
-Port of ``phot_diff.observatories`` (DESIGN.md §2). Centralises everything
+Port of ``phot_diff.observatories``. Centralises everything
 that is per-telescope: detector constants, telescope-name -> IAU code
 aliases, FITS header keyword lookups, the filter -> band map, and run-config
-default overrides targeting the sectioned night config (DESIGN.md §8). The
+default overrides targeting the sectioned night config. The
 bundled ``data/observatories.toml`` ships sensible defaults; a user override
 file is merged ON TOP of it so future telescopes can be added without
 touching the package. The override file is the first found of:
@@ -20,7 +20,7 @@ leaves the bundled ``aliases`` intact). Adding a brand-new
 
 Observatory resolution from a FITS header (``resolve_observatory``) lives
 here rather than in ``ephemeris``: it is pure registry + header logic and
-belongs to the ingest step (DESIGN.md §4.1).
+belongs to the ingest step.
 """
 
 from __future__ import annotations
@@ -215,7 +215,7 @@ class Registry:
 
     # -- run-config default overrides ----------------------------------------
     def config_defaults(self, code=None):
-        """Sectioned run-config defaults (DESIGN.md §8): the global
+        """Sectioned run-config defaults: the global
         ``[defaults]`` tables deep-merged with the instrument's own
         ``[observatory.<code>.defaults]`` (the latter wins). Returns
         ``{section: {key: value}}``; precedence against explicit user values

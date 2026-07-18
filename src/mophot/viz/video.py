@@ -1,4 +1,4 @@
-"""The frame-by-frame diagnostic movie (DESIGN.md §4.6).
+"""The frame-by-frame diagnostic movie.
 
 Left: each (z-scaled) frame with overlays driven entirely by the persisted
 tables — kept comparison stars, the control star, every target's aperture

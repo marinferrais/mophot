@@ -1,4 +1,4 @@
-"""Comparison-ensemble building blocks (DESIGN.md §4.4, Approach A).
+"""Comparison-ensemble building blocks (the ensemble approach).
 
 Pure functions on the persisted per-frame detection lists: master-list
 selection on a reference frame (blend culling, near-target exclusion is the

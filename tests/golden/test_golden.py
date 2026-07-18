@@ -1,4 +1,4 @@
-"""Golden-dataset regression (DESIGN.md §14): opt-in, real nights.
+"""Golden-dataset regression: opt-in, real nights.
 
 Point ``MOPHOT_GOLDEN`` at a directory of ``*.toml`` specs — one per night
 (Nysa, 1997 NC1, 10P, Anteros, Sisyphus, Proserpina, ...):

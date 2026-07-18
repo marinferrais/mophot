@@ -1,4 +1,4 @@
-"""Logging: the human twin of the manifest (DESIGN.md §9).
+"""Logging: the human twin of the manifest.
 
 One hierarchical logger tree (``mophot``, ``mophot.ingest``, ...), set up
 once per invocation by the CLI — never by library code:

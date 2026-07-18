@@ -1,4 +1,4 @@
-"""Per-target diagnostics figure (DESIGN.md §4.6), rendered from tables only.
+"""Per-target diagnostics figure, rendered from tables only.
 
 Six panels: the lightcurve (with the binned overlay), the raw comparison
 ensemble, the per-frame zero point (or the single-ZP anchor), the

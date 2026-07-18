@@ -1,6 +1,6 @@
 """Per-point uncertainties for the differential light curve.
 
-Port of ``phot_diff.noise`` (DESIGN.md §2, §13), decoupled from the old
+Port of ``phot_diff.noise``, decoupled from the old
 ``Ensemble`` god-object: every function here takes plain arrays, so the
 lightcurve step can feed it straight from the persisted tables.
 
@@ -218,7 +218,7 @@ def differential_error_budget(target_flux, target_sky, comp_flux, comp_sky,
 
     Was the core of ``phot_diff.noise.differential_errors``, now on plain
     arrays; empirical rescaling, red-noise beta and the invalid-frame masking
-    are the lightcurve step's job (Phase 4).
+    are the lightcurve step's job.
 
     Parameters
     ----------

@@ -5,8 +5,7 @@
 - ``ensemble``: comparison-star selection, variability rejection, Broeg weights;
 - ``ubercal``: chained self-calibration.
 
-Pure library: no imports from ``steps``/``store``/``cli``, no file access
-(DESIGN.md §11).
+Pure library: no imports from ``steps``/``store``/``cli``, no file access.
 """
 
 from __future__ import annotations

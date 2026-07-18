@@ -1,4 +1,4 @@
-"""Capsule geometry and stadium photometry on analytic sources (DESIGN.md §14)."""
+"""Capsule geometry and stadium photometry on analytic sources."""
 
 from __future__ import annotations
 

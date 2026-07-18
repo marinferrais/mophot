@@ -1,0 +1,156 @@
+# The work directory: every file and how to read it
+
+One run = one field/pointing + one night + one instrument, with one or more
+targets. Everything the pipeline knows ends up in the *work directory* —
+plain [ECSV](https://docs.astropy.org/en/stable/io/ascii/ecsv.html) tables
+you can open in anything, except the bulky per-frame detection matrices
+(`.npz`). Every table's metadata records the pipeline version, the step that
+wrote it, its config hash and its input files, so any product can be traced.
+
+```
+work/
+├── night.toml            # your config (and night.toml.resolved: with defaults)
+├── manifest.json         # per-step status, hashes, metrics, warnings
+├── mophot.log            # the full human-readable run log
+├── frames.ecsv           # one row per frame (QC, times, conditions)
+├── track.ecsv            # one row per frame × target (positions, rates)
+├── subtract/             # (optional step) template + difference images
+├── phot/
+│   ├── targets.ecsv      # forced target photometry, all apertures
+│   └── sources.npz       # per-frame detection lists + fluxes
+├── calib/
+│   ├── zeropoints.ecsv   # per-frame zero points (or ubercal terms)
+│   ├── comps.ecsv        # comparison/calibrator star census
+│   ├── catalog.ecsv      # the reference catalog actually used
+│   └── cache/            # Horizons / catalog / SkyBoT / VSX query caches
+├── lightcurves/
+│   ├── <slug>.ecsv       # THE product of record, one per target
+│   ├── <slug>.control.ecsv          # its control star
+│   └── <stem>.rst / _alcdef.txt / .npz   # deliverable exports
+└── report/
+    ├── summary.txt
+    ├── <stem>.png        # per-target diagnostics figure
+    └── <stem>.mp4        # the movie
+```
+
+`<slug>` is the filesystem-safe target name (stable machine name, the
+files-as-API the steps read); `<stem>` is the informative night stem
+`<id>_<IAU code>_<night date>_<filter>` used for deliverables and report
+files.
+
+## `frames.ecsv` — one row per frame
+
+Written by ingest; later steps append columns.
+
+| column | meaning |
+|---|---|
+| `file` | the FITS frame |
+| `jd_mid`, `exptime`, `filter`, `band`, `airmass` | as observed (`band` via the registry's filter→band map) |
+| `fwhm_px`, `ellipticity`, `bkg_median`, `bkg_rms`, `nstars`, `sat_frac` | measured image quality |
+| `wcs_ok` | the header WCS parsed and is non-degenerate |
+| `plate_solved`, `wcs_rms_arcsec`, `wcs_nmatch` | the astrometric provenance stamped by phot_calib (`PLTSOLVD`/`WCSRMS`/`WCSNMTCH` keywords); frames solved elsewhere carry False/NaN/−1 |
+| `quality_weight` | continuous 0–1 weight used downstream |
+| `rejected`, `reject_reason` | hard rejects, with the reason (`wcs`, too few stars, insane FWHM) |
+| `n_detected` | appended by photometry |
+| `zp`, `zp_err`, `n_zp_stars` | appended by calibrate (catalog methods) |
+| `file_sub`, `kernel_sum`, `diff_rms`, `sub_chi` | appended by the optional subtract step |
+
+This is the first table to read when something looks wrong: the
+`reject_reason` column tells you *why* frames dropped out.
+
+## `track.ecsv` — one row per frame × target
+
+`target` (slug), `origin` (`config`/`skybot`/`vsx`), `file`, `ra`, `dec`,
+`x`, `y`, sky-motion rates, `trail_px`, `predicted_v`, phase angle `alpha`,
+helio/topocentric ranges `r`/`delta`, `in_fov`, and — when centroid
+refinement is on — `x_refined`/`y_refined`/`refined` (predictions are never
+overwritten).
+
+## `phot/targets.ecsv` — forced photometry
+
+Per frame × target: the full flux ladder (one column block per aperture),
+`flux_err`, `sky`, `aperture_kind` (`circle`/`capsule`), the radii actually
+used, `valid`, `contaminated`, and the position measured. Trailed targets
+additionally carry the matched-filter block: `flux_mf`, `flux_mf_err`,
+`mf_chi` (~1 = clean fit), `mf_dalong`, `mf_dcross` (best-fit offsets
+along/across the trail — ephemeris-timing and astrometry diagnostics).
+When the subtract step rescued a contaminated point, `flux_orig` keeps the
+original (contaminated) measurement for comparison.
+
+## `calib/` — the calibration products
+
+**`zeropoints.ecsv`**: per frame — `zp`, `zp_err`, `n_used`, method. A
+healthy catalog-calibrated night has a smooth `zp` vs time (transparency)
+and small `zp_err`; single-frame spikes usually mean few catalog stars or
+clouds.
+
+**`comps.ecsv`**: every candidate comparison/calibrator star — position,
+catalog magnitude/colour, variability index, weight, and `kept` with a
+`drop_reason` when not: `saturated` (night-max peak above 80% of the
+saturation level; `peak_max` records it), `edge` (`edge_min_px` records the
+night-min edge distance), `few_frames`, `variable`, `near_target` (on any
+target's track — excluded by construction so a target can never calibrate
+itself). If your ensemble came out small, this table says exactly where the
+stars went.
+
+**`catalog.ecsv`**: the reference catalog rows actually used, after
+provider selection and band transforms — check it when a zero point looks
+anchored to the wrong photometric system.
+
+## `lightcurves/<slug>.ecsv` — the product of record
+
+One row per usable point:
+
+| column | meaning |
+|---|---|
+| `epoch_jd` | mid-exposure epoch (JD) |
+| `mag` | calibrated (catalog methods) or relative (broeg/selfcal) magnitude |
+| `err_pho` | per-point photometric error (CCD model + scintillation, optionally rescaled) |
+| `err_abs` | calibration error (ZP uncertainty) — empty for relative methods, on purpose |
+| `flux_rel`, `snr` | the underlying flux and its signal-to-noise |
+| `zp`, `zp_err` | the per-frame zero point applied (catalog methods) |
+| `airmass`, `fwhm`, `exptime`, `filter`, `band` | per-point context |
+| `flags`, `flag_bits` | per-point quality flags — see the [user guide](pipeline.md#errors-and-flags) for the bit values |
+| `aperture_fwhm` / `aperture_px` / `aperture_arcsec` | the aperture the point was measured with |
+
+Table metadata records the target, origin, observatory, method, catalog,
+band, the night's scatter in mmag, and the red-noise `beta`. The control
+star's curve sits next to it (`<slug>.control.ecsv`): for catalog methods
+its residual against the catalog magnitude measures *accuracy*; for
+relative methods its rms measures *repeatability*.
+
+**Deliverables** next to it, per configured target: `<stem>.rst`
+(`targetname epoch mag err_abs err_pho filter band texp observatory` — the
+format phot_lightcurves reads; relative methods leave `err_abs`/`band`
+empty), `<stem>_alcdef.txt` (one ALCDEF v2 session), and `<stem>.npz`
+(arrays including the beta-inflated binned curve).
+
+## `manifest.json` — the machine-readable run record
+
+The twin of `mophot.log`; `mophot status work/` pretty-prints it. One record
+per step:
+
+```json
+{
+  "pipeline": "mophot 0.1.0",
+  "target": "1997 NC1", "observatory": "I40",
+  "targets": {"1997_NC1": "config", "2005_GN59": "skybot"},
+  "steps": {
+    "photometry": {
+      "status": "done",
+      "started": "2026-07-05T21:14:02", "duration_s": 214.6,
+      "config_hash": "a1b2c3", "upstream_hash": "9f31d0",
+      "inputs": ["frames.ecsv", "track.ecsv"],
+      "outputs": ["phot/targets.ecsv", "phot/sources.npz"],
+      "metrics": {"n_frames": 412, "n_contaminated": 37,
+                   "median_fwhm_px": 3.4},
+      "warnings": ["frame 353: FWHM spike 9.8 px"]
+    }
+  }
+}
+```
+
+The hashes are what drives resuming: a step re-runs iff it is missing,
+failed, its config section changed (`config_hash`), or an upstream step
+re-ran (`upstream_hash`). Warnings collected per step are replayed in the
+end-of-run summary, so nothing scrolls away.

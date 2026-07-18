@@ -1,4 +1,4 @@
-"""ZP fits on synthetic star sets (DESIGN.md §14)."""
+"""ZP fits on synthetic star sets."""
 
 from __future__ import annotations
 

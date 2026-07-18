@@ -1,4 +1,4 @@
-"""Logging + dependency-warning quieting (DESIGN.md §9)."""
+"""Logging + dependency-warning quieting."""
 
 from __future__ import annotations
 

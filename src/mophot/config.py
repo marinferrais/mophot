@@ -1,13 +1,13 @@
 """Run configuration: per-step dataclasses + TOML load/resolve.
 
-One TOML per run (DESIGN.md §8); sections mirror per-step dataclasses and
+One TOML per run; sections mirror per-step dataclasses and
 every knob has a default, so the minimal config is ``[paths]`` + ``[target]``.
 The CLI overrides any key with ``--set section.key=value`` (repeatable). The
 *resolved* config is what gets hashed per section into the manifest (for
 staleness) and frozen into ``work/night.toml.resolved``.
 
-Phase 2 adds the observatory registry layer between built-in defaults and
-explicit user values (precedence: user > per-observatory > global > built-in).
+The observatory registry layer sits between built-in defaults and explicit
+user values (precedence: user > per-observatory > global > built-in).
 """
 
 from __future__ import annotations
@@ -212,7 +212,7 @@ class Config:
 
     # Set after construction (plain attributes, excluded from asdict/hash):
     #   base_dir  — folder of the config file, anchor for relative paths
-    #   obs_config — registry override file from --obs-config (Phase 2)
+    #   obs_config — registry override file from --obs-config
 
     @property
     def primary(self) -> TargetConfig:
@@ -362,7 +362,7 @@ def config_hash(config: Config, sections: tuple[str, ...]) -> str:
 
     ``sections`` may include ``"targets"`` (the target list). This is what
     the manifest stores per step; a step re-runs when the hash of the
-    sections it consumes changes (DESIGN.md §9).
+    sections it consumes changes.
     """
     payload = {}
     for name in sections:

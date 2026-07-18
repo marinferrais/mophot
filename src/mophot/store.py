@@ -1,6 +1,6 @@
 """The work directory: step products, tables I/O, the manifest, staleness.
 
-The files are the API between steps (DESIGN.md §3): plain astropy ECSV for
+The files are the API between steps: plain astropy ECSV for
 per-frame and per-star tables, ``manifest.json`` as the machine-readable
 twin of the log. Every table's ``meta`` records pipeline version, writing
 step, creation time, config hash and the inputs it derives from (§6).

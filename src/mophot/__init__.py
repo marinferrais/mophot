@@ -1,6 +1,6 @@
 """mophot — moving-object photometry pipeline.
 
-Step-based, resumable and fully logged (see DESIGN.md): each step reads and
+Step-based, resumable and fully logged: each step reads and
 writes files in a work directory, so a run can go end-to-end, one step at a
 time, or restart from any step — and everything is recorded in a human log
 and a machine-readable manifest.

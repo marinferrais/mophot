@@ -1,6 +1,6 @@
 """Step 6 — report: run summary, diagnostic plots, the frame video.
 
-DESIGN.md §4.6, all rendered from the persisted tables — no recomputation:
+All rendered from the persisted tables — no recomputation:
 ``summary.txt`` (the manifest in prose), one multi-panel diagnostics figure
 per target (bonus targets get the lightcurve panel only), and the
 frame-by-frame movie with every target's aperture, the kept comps and the

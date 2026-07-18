@@ -1,27 +1,32 @@
 # mophot
 
 Moving-object photometry: a step-based, resumable, fully logged lightcurve
-pipeline for asteroids, comets and (as a by-product) fixed targets. Successor
-of `phot_diff`; the full design is in [DESIGN.md](DESIGN.md).
+pipeline for asteroids, comets and (as a by-product) fixed targets such as
+variable stars.
 
-**Status: Phase 5 complete** (DESIGN.md §17). The single-night pipeline is
-feature-complete: multi-target runs, the full §5 method matrix — `broeg`,
-`broeg_zp`, `zeropoint`, `selfcal` — on tracked and drifting fields,
-catalog calibration with on-disk query caches, control-star QC, the full
-flag set, per-target exports (`.rst`, ALCDEF v2, `.npz`), per-target
-diagnostic plots and the frame-by-frame movie, and automatic bonus targets
-(known movers via SkyBoT, variable stars via AAVSO VSX). §17.6 has begun:
-the optional `subtract` step (the `phot_starsub` port) removes the field
-stars under a target that crosses them — template stacking + Alard–Lupton
-PSF matching, in both field regimes (a drifting field gets a strip-mosaic
-template over the union footprint, with chained flux scaling). Everything
-is validated against synthetic injected truth; an env-gated golden-dataset
-harness guards real nights. Comets are supported through a fixed-arcsec
-aperture ladder (`[photometry] fixed_aperture_arcsec`) that holds the
-physical coma aperture steady as the seeing varies, with a forced reported
-aperture (`[lightcurve] aperture_arcsec`). See
-**[docs/pipeline.md](docs/pipeline.md)** for the user guide. Later (§17.6):
-trail-PSF photometry, non-sidereal star trails.
+The single-night pipeline is feature-complete: multi-target runs; four
+calibration methods — `broeg`, `broeg_zp`, `zeropoint`, `selfcal` — on both
+tracked and drifting fields; catalog calibration with on-disk query caches;
+control-star QC and a full per-point flag set; per-target exports (`.rst`,
+ALCDEF v2, `.npz`), diagnostic plots and a frame-by-frame movie; automatic
+bonus targets (known movers via SkyBoT, variable stars via AAVSO VSX); an
+optional star-subtraction step that removes the field stars under a target
+that crosses them (template stacking + Alard–Lupton PSF matching, in both
+field regimes); comet photometry through a fixed-arcsec aperture ladder that
+holds the physical coma aperture steady as the seeing varies; and
+matched-filter photometry for faint trailed targets. Everything is validated
+against synthetic injected truth, with an opt-in golden-dataset harness for
+real nights.
+
+## Documentation
+
+- **[docs/pipeline.md](docs/pipeline.md)** — the user guide: the steps,
+  choosing a method, comets, trailed targets, star subtraction,
+  troubleshooting;
+- **[docs/outputs.md](docs/outputs.md)** — every file in the work directory,
+  its columns, and how to interpret them;
+- **[docs/methods.md](docs/methods.md)** — how the numbers are computed:
+  detection, apertures, ensembles, zero points, the noise model.
 
 ## Installation
 

@@ -1,6 +1,6 @@
 """Step 1 — ingest: discover frames, header QC, the frames table.
 
-DESIGN.md §4.1: resolve the observatory (header -> registry aliases ->
+Resolve the observatory (header -> registry aliases ->
 override) and snapshot the instrument constants into the manifest; per
 frame parse the mid-exposure time, filter -> band, airmass; sanitise and
 validate the WCS; measure background, FWHM, ellipticity, star count and
@@ -200,7 +200,7 @@ def run(ctx: Context) -> dict:
         # plate-solve provenance stamped by phot_calib at solve time
         # (PLTSOLVD / WCSRMS / WCSNMTCH): carried into frames.ecsv so
         # astrometric quality can be read from the product instead of
-        # re-derived (the phot_calib hand-off contract, its DESIGN §13).
+        # re-derived (the phot_calib hand-off contract).
         # Absent on frames solved elsewhere — the defaults say "unknown".
         row["plate_solved"] = bool(header.get("PLTSOLVD", False))
         try:

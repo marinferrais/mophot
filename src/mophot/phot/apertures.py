@@ -1,6 +1,6 @@
 """Trailed-source photometry: a "stadium" (capsule) aperture for moving targets.
 
-Port of ``phot_diff.trail`` (DESIGN.md §2). A source trailed during the
+Port of ``phot_diff.trail``. A source trailed during the
 exposure is a PSF dragged along a line, so the matched aperture is the set
 of pixels within a cap radius ``r`` of the trail segment — a rectangle with
 semicircular caps. It reduces to a circle when the trail length is zero, so
@@ -11,8 +11,8 @@ The trail vector is known *a priori*: the target's on-sky rate (Horizons
 WCS. Nothing is fitted.
 
 Pure library: functions on arrays, no file access, no imports from
-``steps``/``store``/``cli``. Phase 3 adds the circular ladder + masked
-annulus and shapes the §12.2 ``measure(data, xy, geometry)`` protocol on top.
+``steps``/``store``/``cli``. The circular ladder + masked annulus and the
+``measure(data, xy, geometry)`` protocol are built on top.
 """
 
 from __future__ import annotations

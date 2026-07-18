@@ -107,7 +107,7 @@ def test_alard_subtracts_stars_keeps_target():
 def test_chain_flux_scales_recovers_throughput():
     """Five frames sliding along a strip, no common overlap between the
     ends: the chained solve recovers every frame's throughput through the
-    frame-to-frame overlap graph (DESIGN.md §12.5)."""
+    frame-to-frame overlap graph."""
     rng = np.random.default_rng(42)
     n_glob = 80
     gxy = np.column_stack([rng.uniform(0.0, 500.0, n_glob),

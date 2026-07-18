@@ -1,4 +1,4 @@
-"""Synthetic night generator (DESIGN.md §14).
+"""Synthetic night generator.
 
 Renders FITS frames with a valid TAN WCS, field stars fixed on the sky,
 per-frame transparency variations, and injected targets with known truth:

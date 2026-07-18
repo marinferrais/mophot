@@ -1,6 +1,6 @@
 """Per-frame photometric zero point (catalog calibration).
 
-Port of ``phot_diff.zeropoint`` (DESIGN.md §2). Follows PhotometryPipeline
+Port of ``phot_diff.zeropoint``. Follows PhotometryPipeline
 (Mommert 2017, A&C 18, 47), Section 2.2.4: the zero point of a frame is the
 inverse-variance weighted mean of the residuals ``zeta_i = m_cat,i -
 m_inst,i``, with the largest outlier rejected iteratively (blends,

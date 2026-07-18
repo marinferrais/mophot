@@ -1,6 +1,6 @@
 """Method ``broeg`` — Broeg (2005) weighted-ensemble differential photometry.
 
-Approach A (DESIGN.md §5): the artificial comparison lightcurve is built
+The ensemble approach: the artificial comparison lightcurve is built
 from the dense common-star matrix with Eloy's iterative weights; the best
 aperture is picked by differential scatter over the ``min_aperture_px``
 floor. Relative by construction — no absolute anchor (``broeg_zp`` adds

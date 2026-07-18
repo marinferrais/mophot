@@ -1,6 +1,6 @@
 """Step 2b — subtract (optional): remove the stars, keep the targets.
 
-DESIGN.md §12.5, the ``phot_starsub`` port. Off by default; when
+Off by default; when
 ``[subtract] enabled`` the step builds one deep, target-masked, background-
 free template of the field from all good frames, PSF-matches it to each
 frame and subtracts, and records a ``file_sub`` column in ``frames.ecsv``.
@@ -435,7 +435,7 @@ def _build_template(ctx, all_frames, good, ref, grid_wcs, shape, fwhm_med,
     return template, nframes, holes, scales, stamps_world, n
 
 
-# -- per-frame workers (parallel over frames; DESIGN.md §12.5) ----------------
+# -- per-frame workers (parallel over frames) ---------------------------------
 #
 # Both phases - registering frames onto the common grid for the template, and
 # subtracting the template from each frame - are independent per frame, so they

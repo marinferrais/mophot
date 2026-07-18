@@ -1,7 +1,7 @@
 """Source detection, FWHM/ellipticity estimation and frame statistics.
 
 Port of the measurement half of ``phot_diff.frames`` + the per-frame
-photometry core of ``phot_diff.ensemble`` (DESIGN.md §2). Detection and the
+photometry core of ``phot_diff.ensemble``. Detection and the
 PSF fit come from Eloy, kept behind this seam so they can be replaced
 per-function if ever needed (§11).
 

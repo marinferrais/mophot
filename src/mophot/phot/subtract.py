@@ -1,6 +1,6 @@
 """Star-subtraction library: template stacking + PSF-matched subtraction.
 
-Port of ``phot_starsub`` stages 4-5 (DESIGN.md §12.5), pure functions on
+Port of ``phot_starsub`` stages 4-5, pure functions on
 arrays — the step owns all file access. Two backends:
 
 * **alard** — Alard & Lupton (1998): fit a convolution kernel K (Gaussian
@@ -271,7 +271,7 @@ def flux_scale(ref_stars, stars, match_radius_px: float, min_stars: int):
 
 
 def chain_flux_scales(stars_list, match_radius_px: float, min_stars: int):
-    """Global flux scales for a drifting field (DESIGN.md §12.5).
+    """Global flux scales for a drifting field.
 
     No single reference frame covers the strip, so frame-to-frame overlap
     flux ratios are solved globally — the same graph problem

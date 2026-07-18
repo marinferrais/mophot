@@ -1,4 +1,4 @@
-"""Synthetic end-to-end recovery (DESIGN.md §14, broeg mode).
+"""Synthetic end-to-end recovery (broeg mode).
 
 Injects a moving target with a known sinusoidal lightcurve plus a variable
 star (measured as a fixed bonus target), runs the full pipeline, and

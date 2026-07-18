@@ -1,4 +1,4 @@
-"""Command-line interface: ``mophot <command>`` (DESIGN.md §10).
+"""Command-line interface: ``mophot <command>``.
 
 Argparse and dispatch only — orchestration lives in ``steps.base``, science
 in the libraries. This is also the only place logging is set up.
@@ -58,7 +58,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     common.add_argument(
         "--obs-config", type=Path, default=None, metavar="FILE",
-        help="observatory registry override file (Phase 2)",
+        help="observatory registry override file",
     )
     common.add_argument("--no-log", action="store_true", help="skip the run log file")
 

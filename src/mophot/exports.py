@@ -1,7 +1,7 @@
 """Lightcurve exports: ``.rst`` (phot_lightcurves), ALCDEF v2, ``.npz``.
 
 Small writers turning the per-target ``lightcurves/<slug>.ecsv`` product of
-record into the interchange formats (DESIGN.md §4.5). Column layout of the
+record into the interchange formats. Column layout of the
 ``.rst`` follows ``phot_diff``'s ``to_table``; the ALCDEF block follows
 https://alcdef.org (Warner et al.), one SESSION per night.
 """

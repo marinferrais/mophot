@@ -1,12 +1,11 @@
 # Changelog
 
-Notable changes, newest first. Convention: landed work is recorded here;
-`DESIGN.md` describes the pipeline as it is (its historical "(landed …)"
-notes predate this file). Releases get a version heading when one is cut.
+Notable changes, newest first; the [docs/](docs/) pages describe the
+pipeline as it is. Releases get a version heading when one is cut.
 
 ## 2026-07-16 — suite review batches A–E
 
-- **Ingest reads phot_calib's plate-solve provenance** (the DESIGN §16
+- **Ingest reads phot_calib's plate-solve provenance** (the suite
   hand-off): `frames.ecsv` gains `plate_solved` / `wcs_rms_arcsec` /
   `wcs_nmatch` from the PLTSOLVD/WCSRMS/WCSNMTCH header keywords, and
   the ingest metrics gain `n_platesolved` / `median_wcs_rms_arcsec`.
@@ -28,6 +27,5 @@ notes predate this file). Releases get a version heading when one is cut.
 - **Config validation**: a target setting only one of `ra`/`dec` is now
   an error instead of silently becoming a Horizons target.
 
-Earlier history: the Phase 1–5 build-out and the §17.6 extensions
-(subtract, comet apertures, trail-PSF; 2026-07-05…13) are recorded in
-DESIGN.md §17's landed notes and the git log.
+Earlier history: the initial build-out and the subtract / comet-aperture /
+trail-PSF extensions (2026-07-05…13) are recorded in the git log.

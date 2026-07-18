@@ -1,4 +1,4 @@
-"""Matched-filter trail photometry end-to-end (DESIGN.md §12.2, phase 1).
+"""Matched-filter trail photometry end-to-end.
 
 A faint fast mover leaves a real trail (rendered as PSF sub-steps over the
 open-shutter motion). The capsule integrates the whole stadium of sky; the

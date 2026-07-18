@@ -1,7 +1,7 @@
 """Step 2 — track: every target's per-frame position and trail.
 
-DESIGN.md §4.2: assemble the target list from the config (the SkyBoT / VSX
-bonus-target discovery lands in Phase 5), resolve each position provider
+Assemble the target list from the config (plus the optional SkyBoT / VSX
+bonus-target discovery), resolve each position provider
 (``horizons`` with the on-disk cache, ``file``, ``fixed``), project RA/Dec
 to pixels through each frame's WCS, compute trail endpoints from the sky
 rates x exposure, and optionally refine the position with a bounded

@@ -1,4 +1,4 @@
-"""Pipeline steps, in run order (DESIGN.md §4).
+"""Pipeline steps, in run order.
 
 ``STEPS`` is the ordered registry the runner and the CLI iterate over; each
 step module contributes NAME/NEEDS/PRODUCTS/SECTIONS constants and a

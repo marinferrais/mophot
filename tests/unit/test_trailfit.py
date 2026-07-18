@@ -1,4 +1,4 @@
-"""Matched-filter trail photometry on analytic sources (DESIGN.md §12.2)."""
+"""Matched-filter trail photometry on analytic sources."""
 
 from __future__ import annotations
 

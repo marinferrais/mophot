@@ -1,4 +1,4 @@
-"""Chained self-calibration / ubercal (DESIGN.md §4.4, method ``selfcal``).
+"""Chained self-calibration / ubercal (method ``selfcal``).
 
 Port of the ``SelfCalSolver`` core of ``phot_diff.diffphot``: solve
 ``m_inst(star, frame) = M_star + ZP_frame`` as one weighted linear

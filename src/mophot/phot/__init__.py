@@ -6,7 +6,7 @@
 - ``forced``: forced target photometry at the track position.
 
 Pure library: import-safe, side-effect-free functions on arrays; no imports
-from ``steps``/``store``/``cli``, no file access (DESIGN.md §11).
+from ``steps``/``store``/``cli``, no file access.
 """
 
 from __future__ import annotations

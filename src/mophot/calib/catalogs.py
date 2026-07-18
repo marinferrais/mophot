@@ -1,6 +1,6 @@
 """Photometric reference catalogs for per-frame zero-point calibration.
 
-Port of ``phot_diff.catalog`` (DESIGN.md §2). A configurable hierarchy (Gaia
+Port of ``phot_diff.catalog``. A configurable hierarchy (Gaia
 DR3 synthetic photometry -> ATLAS RefCat2 -> APASS9 -> ...) is queried via
 Vizier; the first catalog that yields enough usable stars in the requested
 band wins. Gaia DR3 synthetic photometry (Montegriffo et al. 2023, Vizier
@@ -15,7 +15,7 @@ systematic.
 
 Differences from phot_diff: the FITS-filter -> band mapping lives on the
 observatory registry (``Registry.band_for_filter``), and on-disk caching of
-query results is the calibrate step's job (DESIGN.md §4.4) — this module
+query results is the calibrate step's job — this module
 stays a pure provider library (network only, no local files).
 """
 

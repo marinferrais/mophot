@@ -1,6 +1,6 @@
 """Step 3 — photometry: detect + measure everything, once.
 
-DESIGN.md §4.3, the only expensive step (parallel over frames; workers read
+The only expensive step (parallel over frames; workers read
 their own FITS). Per frame: detect sources, measure **all** detections with
 the full aperture ladder + annulus sky, force-photometer **every target**
 at its track position (circle, or capsule when trailed), flag contamination
@@ -203,7 +203,7 @@ def _measure_one(args):
                 np.abs(tflux), n_pix_t, n_ann,
                 osky if np.isfinite(osky) else 0.0, params))
 
-        # matched-filter trail photometry (§12.2 phase 1): the Gaussian x
+        # matched-filter trail photometry: the Gaussian x
         # line model amplitude on the same image the aperture measured
         # (the difference image when the subtract step ran)
         mf = {"flux": np.nan, "flux_err": np.nan, "sky": np.nan,

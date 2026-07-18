@@ -1,8 +1,8 @@
-"""Trail-model / matched-filter photometry, phase 1 (DESIGN.md §12.2).
+"""Trail-model / matched-filter photometry.
 
 A trailed source is the PSF dragged along a line at the (known) ephemeris
 rate, so its model is ``K = PSF ⊛ line(L, θ)`` — nothing about the trail
-geometry is fitted. Phase 1 uses an analytic Gaussian PSF from the frame's
+geometry is fitted. It uses an analytic Gaussian PSF from the frame's
 measured FWHM: the SNR gain of matched filtering comes from the *weighting*,
 not PSF fidelity, and Gaussian ⊛ line has a closed form,
 

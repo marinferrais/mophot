@@ -3,7 +3,7 @@
 A step declares its ``name``, the steps it ``needs``, the ``products`` it
 writes (paths relative to the work dir), the config ``sections`` it consumes
 (hashed for staleness) and a ``run(ctx) -> metrics`` function. Steps never
-share Python state — the files are the API (DESIGN.md §3).
+share Python state — the files are the API.
 
 The runner owns everything a step should not care about: staleness checks,
 the log banner, warning capture, timing, and the manifest record.
@@ -48,7 +48,7 @@ class Context:
 
     config: Config
     store: Store
-    # run-level options (report step, Phase 5)
+    # run-level options (report step)
     no_plots: bool = False
     no_video: bool = False
 

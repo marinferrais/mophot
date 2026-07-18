@@ -20,3 +20,6 @@ CLAUDE.md
 graphify-out/
 .claude/settings.json
 .claude/settings.json.bak
+
+# development notes stay out of the repo
+DESIGN.md

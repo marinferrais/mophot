@@ -1,6 +1,6 @@
 """Target track from JPL Horizons ephemerides, with an on-disk cache.
 
-Port of ``phot_diff.ephemeris`` (DESIGN.md §2, §4.2): target resolution
+Port of ``phot_diff.ephemeris``: target resolution
 (asteroid vs comet, optional ``rocks`` name resolution), chunked Horizons
 queries realigned to the frame times, sky->pixel projection and bounded
 centroid refinement. New here: ``cache_dir`` persists each query to ECSV so
@@ -279,8 +279,8 @@ def refine_centroid(data, x, y, box=15, max_shift=None):
     if total <= 0:
         return x, y, False
 
-    # centre of mass (was photutils.centroid_com; inlined to keep Phase 2
-    # dependency-light — photutils arrives with detection in Phase 3)
+    # centre of mass (inlined from photutils.centroid_com to keep this
+    # module import-light)
     yy, xx = np.mgrid[0:sub.shape[0], 0:sub.shape[1]]
     cx = float((sub * xx).sum() / total)
     cy = float((sub * yy).sum() / total)
