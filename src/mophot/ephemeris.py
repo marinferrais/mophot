@@ -8,9 +8,9 @@ re-runs are offline (and iterating on the track step no longer re-queries
 Horizons every time).
 
 Observatory resolution moved to ``registry.resolve_observatory`` (it is
-registry + header logic owned by the ingest step, §4.1).
+registry + header logic owned by the ingest step).
 
-Bonus-target discovery (§4.2) lives here beside the track providers:
+Bonus-target discovery lives here beside the track providers:
 ``skybot_movers`` finds *known* solar-system objects in the field (SkyBoT
 cone search, IMCCE) and ``vsx_variables`` known variable stars (AAVSO VSX
 via Vizier) — both magnitude-limited and cached to disk like Horizons.
@@ -39,7 +39,7 @@ from photsuite_core.naming import (  # noqa: F401  (re-exported API)
 )
 
 
-# ephemeris columns the pipeline consumes (§4.2) and therefore caches:
+# ephemeris columns the pipeline consumes and therefore caches:
 # position, rates (trail vectors), predicted brightness (V for asteroids,
 # T/N for comets), phase angle and helio/topocentric ranges.
 _CACHE_COLUMNS = ("targetname", "datetime_jd", "RA", "DEC", "RA_rate",
@@ -118,7 +118,7 @@ def query_ephemeris(target, observatory, jds, chunk_size=25, cache_dir=None):
     -------
     tuple
         ``(SkyCoord, Table)`` — the target RA/Dec per frame and the aligned
-        ephemeris table (one row per frame, the §4.2 columns).
+        ephemeris table (one row per frame, the columns).
     """
     jds = np.asarray(jds, dtype=float)
     tid = resolve_target(target)

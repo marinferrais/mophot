@@ -53,7 +53,7 @@ class Curve:
 
     mag: np.ndarray
     err_pho: np.ndarray
-    err_abs: np.ndarray           # NaN for relative methods (§13)
+    err_abs: np.ndarray           # NaN for relative methods
     flux_rel: np.ndarray
     best_ap: int
     method: str
@@ -66,7 +66,7 @@ class Curve:
 
 
 def min_aperture_mask(radii_px, min_aperture_px):
-    """Apertures whose median pixel radius meets the floor (§4.5): guards
+    """Apertures whose median pixel radius meets the floor: guards
     the scatter selection against a sub-pixel aperture on a faint target.
     All-True when unset or when it would reject everything."""
     med = np.nanmedian(radii_px, axis=1)
@@ -114,7 +114,7 @@ def instrumental_target(bundle):
 
 
 def make_control(mag_series, valid, info, min_used=3):
-    """Control-star QC record from its reduced magnitude series (§4.4).
+    """Control-star QC record from its reduced magnitude series.
 
     With a catalog magnitude the residual reports accuracy; otherwise the
     star's own median is the reference and the rms reports repeatability."""

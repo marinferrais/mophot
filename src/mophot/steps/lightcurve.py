@@ -109,7 +109,7 @@ def run(ctx: Context) -> dict:
     cfg_hash = config_hash(ctx.config, SECTIONS)
     med_fwhm = float(np.nanmedian(fwhm))
 
-    # matched-filter trail photometry (§12.2): per-frame per-rung aperture
+    # matched-filter trail photometry: per-frame per-rung aperture
     # corrections turn the model flux into a virtual ladder on the same
     # system as the comps; frames without a fit keep the aperture value
     if cfg.flux_model not in ("aperture", "trail_psf"):
@@ -136,7 +136,7 @@ def run(ctx: Context) -> dict:
             apc_med = np.nanmedian(apc, axis=1)
         apc = np.where(np.isfinite(apc), apc_med[:, None], np.nan)
 
-    # comet mode (§12.2): force the reported aperture nearest the requested
+    # comet mode: force the reported aperture nearest the requested
     # on-sky radius instead of minimising scatter over the ladder
     forced_ap = None
     if cfg.aperture_arcsec > 0:
@@ -194,7 +194,7 @@ def run(ctx: Context) -> dict:
         if "subtracted" in rows.colnames:
             subtracted[idx] = np.asarray(rows["subtracted"], dtype=bool)
         # a contaminated point measured on the star-subtracted image is
-        # rescued: the offending star is gone from under the aperture (§12.5)
+        # rescued: the offending star is gone from under the aperture
         rescued = contaminated & subtracted
         contaminated &= ~subtracted
         trailed = np.zeros(n_time, dtype=bool)
@@ -226,7 +226,7 @@ def run(ctx: Context) -> dict:
         curve = _SOLVERS[method](bundle)
         clean = np.isfinite(curve.mag) & ~contaminated & valid
 
-        # empirical rescale of the photometric error (§13; relative part only)
+        # empirical rescale of the photometric error (relative part only)
         # NOTE: reads consecutive differences — signal far faster than the
         # cadence would leak in (detrend first if that ever bites)
         rescaled = False
@@ -320,7 +320,7 @@ def run(ctx: Context) -> dict:
             inputs=["phot/targets.ecsv", "calib/matrix.npz",
                     "calib/control.ecsv"])
 
-        # control-star QC curve (§4.4), for the report step and the human
+        # control-star QC curve, for the report step and the human
         if curve.control is not None:
             ctrl = Table({
                 "epoch_jd": jd[curve.control["used"]],
@@ -340,7 +340,7 @@ def run(ctx: Context) -> dict:
             ctrl, f"lightcurves/{slug}.control.ecsv", step=NAME,
             config_hash=cfg_hash, inputs=["calib/control.ecsv"])
 
-        # exports next to the product of record (§4.5) — on for configured
+        # exports next to the product of record — on for configured
         # targets, off for discovered bonus objects (their .ecsv suffices).
         # These are terminal deliverables, so they carry the informative
         # night stem: <id>_<IAU code>_<night date>_<filter>

@@ -15,7 +15,7 @@ estimator for a known shape in background-limited noise.
 
 The point-source (h = 0) fit on bright field stars ties the model fluxes to
 the aperture-ladder system (per-frame, per-rung aperture corrections), so
-the §5 solvers can consume matched-filter fluxes as a virtual ladder.
+the solvers can consume matched-filter fluxes as a virtual ladder.
 
 Pure library: numpy/scipy only, no file access.
 """

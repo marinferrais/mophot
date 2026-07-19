@@ -13,7 +13,7 @@ but subtraction happens in each frame's *native* pixel grid: the template is
 reprojected onto the frame, never the frame onto the grid, so the target's
 own pixels are never resampled (see :mod:`mophot.phot.subtract`).
 
-Both field regimes are supported (§12.5): a tracked field stacks onto the
+Both field regimes are supported: a tracked field stacks onto the
 reference frame's own grid; a drifting field (non-sidereal repointing) gets
 the **strip-mosaic template** — grid = union footprint of all frames (a thin
 strip, since drift is nearly linear), frames registered as cutout + origin,
@@ -81,7 +81,7 @@ def run(ctx: Context) -> dict:
     track = ctx.store.read_table("track.ecsv")
     manifest = ctx.store.load_manifest()
 
-    # field regime (§12.5): same split calibrate makes. A drifting field gets
+    # field regime: same split calibrate makes. A drifting field gets
     # the strip-mosaic template; what bounds template quality there is not the
     # total drift but the per-sky-pixel dwell, so that is the guardrail.
     fov = manifest.get("fov_px", [0, 0])
@@ -103,7 +103,7 @@ def run(ctx: Context) -> dict:
 
     # common grid: the highest-weight frame's own WCS on a tracked field; the
     # union footprint of all frames (a thin strip - drift is nearly linear)
-    # on a drifting one (§12.5)
+    # on a drifting one
     ref = int(good[np.argmax(weight[good])])
     ref_header = sanitize_wcs_header(fits.getheader(all_frames["file"][ref]))
     frame_shape = (int(ref_header["NAXIS2"]), int(ref_header["NAXIS1"]))
@@ -242,7 +242,7 @@ def _build_template(ctx, all_frames, good, ref, grid_wcs, shape, fwhm_med,
     """Register (in memory or a memmap cache), flux-scale, mask, stack.
 
     On a drifting field the grid is the union-footprint strip, so frames are
-    registered as *cutouts* + grid origin (§12.5) - never full-grid arrays -
+    registered as *cutouts* + grid origin - never full-grid arrays -
     and the flux scaling is chained (:func:`mophot.phot.subtract
     .chain_flux_scales`) instead of anchored on one reference frame."""
     cfg = ctx.config.subtract
@@ -353,7 +353,7 @@ def _build_template(ctx, all_frames, good, ref, grid_wcs, shape, fwhm_med,
 
     try:
         if drifting:
-            # chained flux scaling (§12.5): frame-to-frame overlap ratios
+            # chained flux scaling: frame-to-frame overlap ratios
             # solved as one network - ubercal on flux ratios
             fitted, n_match = lib.chain_flux_scales(
                 [stars_by_k[k] for k in range(n)],
@@ -491,7 +491,7 @@ def _register_frame(path, ref_stars, grid_wcs, shape, cfg, avoid_xy, r_excl,
     scale, (xy, flux) detections in grid coords, warn|None)``. Pure (no
     logging) so it is safe in a worker.
 
-    With ``subgrid`` (drifting strip grid, §12.5) only the frame's own
+    With ``subgrid`` (drifting strip grid) only the frame's own
     window of the grid is reprojected and returned - a cutout + origin,
     never a full-strip array. The strip grid is a clean TAN built by
     :func:`_union_grid`, so shifting CRPIX for the window is exact (no SIP
@@ -549,7 +549,7 @@ def _frame_bbox(wcs_in, frame_shape, grid_wcs, grid_shape, pad=3):
 
 
 def _union_grid(files, ref_wcs, pad=8):
-    """Strip-mosaic grid (§12.5): a clean TAN WCS + shape covering the union
+    """Strip-mosaic grid: a clean TAN WCS + shape covering the union
     footprint of every frame. Drift is nearly linear, so the union is a thin
     strip whose area grows like 1 + drift in FOVs, not its square.
 

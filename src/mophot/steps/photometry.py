@@ -48,7 +48,7 @@ def _ladder(config, fwhm, pixscale):
 
     Three mutually exclusive kinds: an FWHM-scaled ladder (asteroids, default),
     a fixed-pixel ladder, or a fixed on-sky ladder in arcsec converted to
-    pixels with this frame's pixel scale (comet coma, §12.2)."""
+    pixels with this frame's pixel scale (comet coma)."""
     phot = config.photometry
     if phot.fixed_aperture_arcsec:
         return np.asarray(phot.fixed_aperture_arcsec, dtype=float) / pixscale, True
@@ -105,7 +105,7 @@ def _measure_one(args):
         header = sanitize_wcs_header(hdul[0].header)
     wcs = WCS(header)
 
-    # star-subtracted difference image (§12.5): moving targets are measured
+    # star-subtracted difference image: moving targets are measured
     # there, detections and comparison stars stay on the original frame
     data_sub = None
     if sub_path and sub_slugs:
@@ -124,7 +124,7 @@ def _measure_one(args):
         radec = np.empty((0, 2))
 
     # the widest aperture must fit inside the frame: an edge-truncated star
-    # measures systematically faint and would bias any zero point (§4.4)
+    # measures systematically faint and would bias any zero point
     h, w = data.shape
     edge_margin = float(np.max(radii_px)) + 2.0
     near_edge = (
@@ -230,7 +230,7 @@ def _measure_one(args):
 
     # per-frame per-rung aperture corrections: point-model fits on bright,
     # isolated, unsaturated stars tie the matched-filter fluxes to the
-    # aperture-ladder system the comps are measured in (§12.2). Only when a
+    # aperture-ladder system the comps are measured in. Only when a
     # target actually got a matched-filter measurement this frame.
     apcorr = np.full(len(radii_px), np.nan)
     if (len(coords) >= 3
@@ -320,7 +320,7 @@ def run(ctx: Context) -> dict:
     cfg_hash = config_hash(ctx.config, SECTIONS)
     n_ap = len(results[0]["radii_px"]) if results else 0
 
-    # per-frame detection lists -> one compressed store (§7)
+    # per-frame detection lists -> one compressed store
     arrays = {"files": np.array([r["file"] for r in results], dtype=str)}
     for i, r in enumerate(results):
         arrays[f"f{i:05d}_xy"] = r["xy"]
@@ -361,7 +361,7 @@ def run(ctx: Context) -> dict:
                           config_hash=cfg_hash,
                           inputs=["frames.ecsv", "track.ecsv"])
 
-    # frames.ecsv grows per step (§7)
+    # frames.ecsv grows per step
     all_frames = ctx.store.read_table("frames.ecsv")
     n_det = {r["file"]: len(r["xy"]) for r in results}
     all_frames["n_detected"] = [n_det.get(f, 0) for f in all_frames["file"]]

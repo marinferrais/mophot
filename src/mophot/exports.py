@@ -124,7 +124,7 @@ def write_npz(path, lc, binned) -> None:
 
 
 def binned_curve(jd, mag, err, good, bin_size, beta=1.0):
-    """Weighted per-bin means with beta-inflated errors (§13)."""
+    """Weighted per-bin means with beta-inflated errors."""
     t = np.asarray(jd, dtype=float)[good]
     m = np.asarray(mag, dtype=float)[good]
     e = np.asarray(err, dtype=float)[good]

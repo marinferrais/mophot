@@ -1,4 +1,4 @@
-"""Census guards (§4.4): saturated and edge-vignetted comps are excluded.
+"""Census guards: saturated and edge-vignetted comps are excluded.
 
 A star at/above the detector full scale has clipped, non-linear flux — and
 when it is saturated in *every* frame it reads as perfectly constant, so

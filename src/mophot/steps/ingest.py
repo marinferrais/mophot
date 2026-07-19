@@ -7,7 +7,7 @@ validate the WCS; measure background, FWHM, ellipticity, star count and
 saturation; hard-reject unusable frames with a reason (bad WCS, too few
 stars, insane FWHM) and give every survivor a continuous quality weight.
 User cuts (max_airmass / max_fwhm_factor) stay *flags* applied at
-lightcurve time, never silent drops (§3.7).
+lightcurve time, never silent drops.
 
 Absorbs the header/WCS half of ``phot_diff.frames``.
 """
@@ -249,7 +249,7 @@ def run(ctx: Context) -> dict:
     if not good.any():
         raise StepError("every frame was rejected — see frames.ecsv reject_reason")
 
-    # continuous quality weight relative to the night medians (§4.1)
+    # continuous quality weight relative to the night medians
     med_fwhm = float(np.nanmedian(fwhm[good]))
     med_rms = float(np.nanmedian(np.asarray(frames["bkg_rms"], dtype=float)[good]))
     with np.errstate(divide="ignore", invalid="ignore"):

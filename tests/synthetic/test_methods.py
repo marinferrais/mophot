@@ -1,4 +1,4 @@
-"""The §5 method matrix on a tracked field, against injected truth.
+"""The method matrix on a tracked field, against injected truth.
 
 Steps 1-3 run once (broeg); each catalog method re-runs from `calibrate`
 with the reference catalog stubbed to the scene's own star truth (known
@@ -126,7 +126,7 @@ def test_selfcal_recovers_the_relative_curve(night, monkeypatch):
     recovered -= np.median(recovered)
     injected -= np.median(injected)
     assert float(np.std(recovered - injected)) < 0.02
-    # relative reduction: err_abs stays empty (§13)
+    # relative reduction: err_abs stays empty
     assert not np.isfinite(np.asarray(lc["err_abs"], dtype=float)).any()
     assert lc.meta["control_kind"] == "relative"
     assert lc.meta["control_rms_mmag"] < 40

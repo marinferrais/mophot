@@ -56,7 +56,7 @@ class Context:
 def execute(ctx: Context, step: Step, *, force: bool = False) -> str:
     """Run one step if stale (or forced); returns ``"done"`` or ``"fresh"``.
 
-    Records the §9 manifest entry either way a run happens — including on
+    Records the manifest entry either way a run happens — including on
     failure, so ``status`` and the next ``run`` see what broke.
     """
     from . import STEPS  # runtime import: the registry imports this module
@@ -134,9 +134,9 @@ def run_pipeline(
     only: str | None = None,
     force: bool = False,
 ) -> dict[str, str]:
-    """Chain steps with the §10 semantics; returns {step: "done"|"fresh"}.
+    """Chain the steps; returns {step: "done"|"fresh"}.
 
-    - default: run every step, skipping fresh ones (staleness from §9);
+    - default: run every step, skipping fresh ones (staleness from the manifest);
     - ``--from STEP``: force STEP, let staleness cascade after it (steps
       before it are not touched, only checked and warned about if stale);
     - ``only``: run exactly that step, forced (the per-step subcommands);
@@ -191,7 +191,7 @@ def _warn_if_stale(ctx: Context, skipped: list[Step], from_step: str) -> None:
 
 def _replay_warnings(ctx: Context, executed: list[str]) -> None:
     """Re-log warnings collected by the executed steps, so nothing that
-    scrolled by during a long run is lost at the end (§9)."""
+    scrolled by during a long run is lost at the end."""
     manifest = ctx.store.load_manifest()
     entries = [
         (name, w)

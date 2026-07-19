@@ -65,7 +65,7 @@ class TrackConfig:
 
 @dataclass
 class SubtractConfig:
-    """Optional star subtraction between track and photometry (§12.5).
+    """Optional star subtraction between track and photometry.
 
     Builds a target-masked template from all frames (starsub port), PSF-matches
     it to each frame and subtracts, so targets passing over field stars stay
@@ -146,7 +146,7 @@ class LightcurveConfig:
     rescale_errors: bool = True
     red_noise: bool = True
     # "aperture" (the ladder, default) or "trail_psf": the matched-filter
-    # trail-model flux (§12.2), tied to the ladder system by the per-frame
+    # trail-model flux, tied to the ladder system by the per-frame
     # aperture corrections and fed to the solvers as a virtual ladder.
     # Highest SNR on long faint trails; frames without a model fit fall
     # back to the aperture value (same system by construction).
@@ -353,7 +353,7 @@ class Config:
 
 
 def target_slug(target_id: str) -> str:
-    """Filesystem-safe token naming a target's per-target products (§4.2)."""
+    """Filesystem-safe token naming a target's per-target products."""
     return _safe(target_id) or "target"
 
 

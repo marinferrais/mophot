@@ -122,7 +122,7 @@ def _run(args: argparse.Namespace, only: str | None) -> int:
         return 2
 
     store = Store(config.work_dir).ensure()
-    # freeze what this invocation actually ran with (§8)
+    # freeze what this invocation actually ran with
     store.path(RESOLVED_CONFIG_NAME).write_text(to_toml(config), encoding="utf-8")
 
     handlers = setup(None if args.no_log else store.path(LOG_NAME), args.verbose)

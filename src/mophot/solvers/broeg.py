@@ -64,7 +64,7 @@ def solve(bundle: Bundle) -> Curve:
     w = np.asarray(weights[best][:n_comp], dtype=float)
     # the target term uses the measurement's own error: identical to the CCD
     # model for aperture fluxes (photometry computed tgt_err that way), and
-    # the honest (smaller) fit error for matched-filter fluxes (§12.2)
+    # the honest (smaller) fit error for matched-filter fluxes
     with np.errstate(divide="ignore", invalid="ignore"):
         t_rel = np.abs(bundle.tgt_err[best] / bundle.tgt_flux[best])
     rel, _terms = differential_error_budget(

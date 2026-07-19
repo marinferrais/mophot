@@ -1,4 +1,4 @@
-"""Comet aperture strategy (§12.2): a fixed on-sky ladder that does not
+"""Comet aperture strategy: a fixed on-sky ladder that does not
 breathe with the seeing, and a forced reported aperture instead of the
 scatter-minimising search."""
 

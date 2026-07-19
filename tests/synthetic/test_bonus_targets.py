@@ -1,4 +1,4 @@
-"""SkyBoT / VSX bonus-target discovery (§4.2), network stubbed to truth.
+"""SkyBoT / VSX bonus-target discovery, network stubbed to truth.
 
 The scene carries a variable star and the moving primary. A fake VSX
 answer points at the variable star; a fake SkyBoT answer names a second

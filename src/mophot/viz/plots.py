@@ -142,7 +142,7 @@ def _background_panel(ax, frames, t0):
 
 def diagnostics_figure(lc, frames, matrix_npz, control, binned,
                        full=True):
-    """The §4.6 multi-panel figure; ``full=False`` (bonus targets) renders
+    """The multi-panel figure; ``full=False`` (bonus targets) renders
     the lightcurve panel only. Returns the matplotlib Figure."""
     t0 = float(np.floor(np.nanmin(np.asarray(lc["epoch_jd"], dtype=float))))
     if not full:

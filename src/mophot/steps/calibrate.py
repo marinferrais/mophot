@@ -18,7 +18,7 @@ field regime detected by ``track`` decides the assembly:
 chain. Catalog queries (footprint cone, or along-track cones when
 drifting) are cached on disk for offline re-runs. Control stars — one per
 target, the reliable comp closest to the target's brightness — are selected
-here (§4.4) and their instrumental series persisted for the solvers.
+here and their instrumental series persisted for the solvers.
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ def _m_err(matrix, sky, radii_px, fwhm, params):
 
 def _fetch_catalog(ctx, per_frame, band):
     """The reference catalog for the field (or track), from the on-disk cache
-    when available (§4.4). Returns an astropy Table or None."""
+    when available. Returns an astropy Table or None."""
     cfg = ctx.config.calibrate
     forced = cat_mod.resolve_catalog_key(cfg.catalog)
     hierarchy = [forced] if forced else None
@@ -278,7 +278,7 @@ def run(ctx: Context) -> dict:
         # a comp need not be in every frame (brittle in crowded fields, where
         # only the saturated stars are): keep those seen in a high fraction
         # and fill the gaps transparency-consistently so the Broeg cube stays
-        # gap-free (§4.4)
+        # gap-free
         frac = frame_fraction(matrix, ref_ap)
         dense = frac >= cfg.min_comp_frames_frac
         matrix, comp_sky = fill_gaps(matrix, comp_sky, ref_ap)
@@ -286,7 +286,7 @@ def run(ctx: Context) -> dict:
                  "of frames", files[ref], len(master_ids), int(dense.sum()),
                  100.0 * cfg.min_comp_frames_frac)
 
-        # saturation + vignetting guards (§4.4), both over the whole night:
+        # saturation + vignetting guards, both over the whole night:
         # the NIGHT-max peak (a star can saturate only in the best-seeing
         # frames; clipped flux is non-linear and a star saturated in every
         # frame reads as constant, so the variability index cannot catch it)
@@ -468,7 +468,7 @@ def run(ctx: Context) -> dict:
         raise StepError("zero-point fit failed on (almost) every frame — "
                         "too few catalog matches?")
 
-    # ---- control star per target (§4.4) -------------------------------------
+    # ---- control star per target -------------------------------------
     cfg_hash = config_hash(ctx.config, SECTIONS)
     tgt_mags = _target_median_mags(ctx, files, ref_ap)
     control_meta = {}

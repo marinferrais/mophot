@@ -95,7 +95,7 @@ def test_trail_psf_beats_the_capsule(night):
         resid = mag[np.isfinite(mag)] - truth.target_mag_rel()[np.isfinite(mag)]
         assert np.nanstd(resid) < 0.05
     # ...but the matched filter is measurably tighter: this is the SNR gain
-    # the §12.2 design promises for a ~5 FWHM trail
+    # the matched-filter design promises for a ~5 FWHM trail
     assert mf.meta["scatter_mmag"] < 0.85 * ap.meta["scatter_mmag"], \
         (mf.meta["scatter_mmag"], ap.meta["scatter_mmag"])
     # reported errors stay honest (with frozen seeing the scatter-minimiser's

@@ -3,9 +3,9 @@
 The files are the API between steps: plain astropy ECSV for
 per-frame and per-star tables, ``manifest.json`` as the machine-readable
 twin of the log. Every table's ``meta`` records pipeline version, writing
-step, creation time, config hash and the inputs it derives from (§6).
+step, creation time, config hash and the inputs it derives from.
 
-Staleness (§9): a step re-runs iff it is missing, failed, its config
+Staleness: a step re-runs iff it is missing, failed, its config
 sections changed, or an upstream step is newer — decided from the manifest
 records (config hash + a combined hash over the upstream records), never
 from Python state.
@@ -61,7 +61,7 @@ class Store:
         config_hash: str,
         inputs: list[str] | None = None,
     ) -> Path:
-        """Write an ECSV product with the §6 provenance metadata."""
+        """Write an ECSV product with the provenance metadata."""
         table.meta["mophot"] = {
             "pipeline": f"mophot {__version__}",
             "step": step,
@@ -149,7 +149,7 @@ def freshness(
     products: tuple[str, ...],
     cfg_hash: str,
 ) -> tuple[bool, str]:
-    """Whether a step's products are current, and if not, why (§9)."""
+    """Whether a step's products are current, and if not, why."""
     rec = manifest["steps"].get(name)
     if rec is None:
         return False, "not run yet"

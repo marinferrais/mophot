@@ -246,7 +246,7 @@ def differential_error_budget(target_flux, target_sky, comp_flux, comp_sky,
     scint = np.asarray(scint, dtype=float)
 
     # 1) target shot+sky+RN term - or, when the measurement carries its own
-    #    relative error (the matched-filter fit of §12.2, whose noise area is
+    #    relative error (the matched-filter fit, whose noise area is
     #    the trail footprint rather than the aperture), that error directly
     if target_rel is not None:
         vt = np.asarray(target_rel, dtype=float) ** 2

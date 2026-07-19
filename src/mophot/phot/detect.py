@@ -3,7 +3,7 @@
 Port of the measurement half of ``phot_diff.frames`` + the per-frame
 photometry core of ``phot_diff.ensemble``. Detection and the
 PSF fit come from Eloy, kept behind this seam so they can be replaced
-per-function if ever needed (§11).
+per-function if ever needed.
 
 Pure library: arrays in, arrays out — no file access, no imports from
 ``steps``/``store``/``cli``.
@@ -28,7 +28,7 @@ def detect_sources(data, threshold=DETECTION_THRESHOLD, opening=OPENING):
 
     ``coords`` is ``(n, 2)`` pixel ``(x, y)`` sorted brightest-first by peak;
     ``peaks`` the per-source maximum (ADU); ``ellipticity`` the median source
-    ellipticity (1 - b/a) — a tracking/trailing diagnostic (§4.1).
+    ellipticity (1 - b/a) — a tracking/trailing diagnostic.
     """
     regions = detection.stars_detection(data, threshold=threshold, opening=opening)
     if not regions:
@@ -60,7 +60,7 @@ def estimate_fwhm(data, coords, saturated=SATURATED, cutout_size=(50, 50)):
 
 def frame_stats(data, saturated=SATURATED):
     """``(bkg_median, bkg_rms, sat_frac)`` — sigma-clipped background level and
-    RMS, and the fraction of saturated pixels (§4.1 QC metrics)."""
+    RMS, and the fraction of saturated pixels (QC metrics)."""
     _, median, rms = sigma_clipped_stats(data[np.isfinite(data)], sigma=3.0)
     sat_frac = float(np.mean(data >= saturated))
     return float(median), float(rms), sat_frac

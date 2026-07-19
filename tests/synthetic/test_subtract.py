@@ -1,4 +1,4 @@
-"""Star subtraction end-to-end: a target crossing a field star (§12.5).
+"""Star subtraction end-to-end: a target crossing a field star.
 
 The night puts a field star exactly on the asteroid's path at mid-night.
 Without subtraction the encounter frames measure star + target; with
@@ -180,7 +180,7 @@ def test_parallel_subtract_matches_serial(tmp_path, drift, method):
 
 
 def test_drifting_strip_mosaic_rescues(tmp_path):
-    """A drifting field (§12.5): the mount repoints on the target between
+    """A drifting field: the mount repoints on the target between
     exposures, so the target is ~fixed on the detector while the stars sweep
     through — the 1997 NC1 observing mode. The strip-mosaic template covers
     the union footprint, flux scaling is chained, and the encounter is

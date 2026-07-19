@@ -108,7 +108,7 @@ def test_variable_star_excluded_from_ensemble(night):
     work, truth = night
     comps = Table.read(work / "calib/comps.ecsv", format="ascii.ecsv")
     # the variable star sits under the fixed target's track -> near_target,
-    # excluded from the ensemble by construction (§4.3)
+    # excluded from the ensemble by construction
     near = comps[np.asarray(comps["near_target"], dtype=bool)]
     assert len(near) >= 1
     d = np.hypot(np.asarray(near["ra"], float) - truth.variable_radec[0],

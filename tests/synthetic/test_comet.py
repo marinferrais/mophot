@@ -1,4 +1,4 @@
-"""Comet aperture end-to-end (§12.2).
+"""Comet aperture end-to-end.
 
 A comet's coma is an *extended* source: the flux inside an aperture depends on
 the aperture radius, so an FWHM-scaled aperture that breathes with the seeing

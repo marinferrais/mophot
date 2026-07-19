@@ -81,7 +81,7 @@ def test_query_realigns_to_frame_order(monkeypatch):
     assert np.asarray(eph["datetime_jd"], dtype=float) == pytest.approx(jds)
     assert np.all(np.diff(radec.ra.deg) > 0)              # monotonic drift
     assert eph.meta["observatory"] == "I40"
-    # only the §4.2 column subset is kept
+    # only the column subset is kept
     assert "RA_rate" in eph.colnames and "targetname" in eph.colnames
 
 

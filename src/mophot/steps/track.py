@@ -104,7 +104,7 @@ def _provider_arrays(target, designation, observatory, jds, ctx):
 
 
 def _discover_bonus_targets(ctx, frames, jds, observatory, existing):
-    """SkyBoT known movers and/or AAVSO VSX variables in the field (§4.2).
+    """SkyBoT known movers and/or AAVSO VSX variables in the field.
 
     Each discovered mover gets a proper Horizons track; each variable star a
     fixed track. Objects duplicating a configured target (same slug, or
@@ -177,7 +177,7 @@ def _dwell_median(centers, fov_px_min, frames) -> int:
     """Median number of frames whose field centre lies within half a FOV of
     each frame's centre - i.e. sharing roughly >= 50% of its footprint. On a
     tracked field this is simply the frame count; on a drifting field it is
-    the per-sky-position stack depth a template could reach (§12.5)."""
+    the per-sky-position stack depth a template could reach."""
     if not centers or not fov_px_min:
         return len(frames)
     pixscale = float(np.nanmedian(
@@ -228,7 +228,7 @@ def run(ctx: Context) -> dict:
         ny = int(header.get("NAXIS2", 0)) or None
         nx = int(header.get("NAXIS1", 0)) or None
 
-        # field drift (§4.2): where the first frame's centre lands in this
+        # field drift: where the first frame's centre lands in this
         # frame's pixels — this is what decides tracked vs drifting handling
         if nx and ny:
             center = wcs.pixel_to_world(nx / 2.0, ny / 2.0)
@@ -290,7 +290,7 @@ def run(ctx: Context) -> dict:
     ctx.store.set_manifest_key("field_drift_px", round(field_drift, 2))
     log.info("field drift over the night: %.1f px", field_drift)
 
-    # dwell (§12.5): frames sharing each frame's footprint (>~50% overlap) —
+    # dwell: frames sharing each frame's footprint (>~50% overlap) —
     # the per-sky-position template depth available to the subtract step
     dwell_median = _dwell_median(centers, fov_px_min, frames)
     ctx.store.set_manifest_key("dwell_median", dwell_median)
