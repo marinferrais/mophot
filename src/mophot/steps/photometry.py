@@ -147,8 +147,12 @@ def _measure_one(args):
         else:
             dist = np.empty(0)
 
+        # "auto": capsule only if the ephemeris predicts a trail AND the
+        # target is not round (a target-tracked field trails the STARS, not
+        # the target - see _tracking_regime). "on" forces the capsule.
         trailed = (trail_mode == "on" and tgt["trail_px"] > 0) or (
-            trail_mode == "auto" and tgt["trail_px"] > TRAIL_MIN_FWHM * fwhm)
+            trail_mode == "auto" and tgt["trail_px"] > TRAIL_MIN_FWHM * fwhm
+            and not tgt.get("round", False))
         # shift the trail endpoints onto the (possibly refined) centre
         mid = np.array([(tgt["x0"] + tgt["x1"]) / 2, (tgt["y0"] + tgt["y1"]) / 2])
         p0 = np.array([tgt["x0"], tgt["y0"]]) + (np.asarray(xy) - mid)
@@ -257,6 +261,60 @@ def _measure_one(args):
     }
 
 
+def _tracking_regime(frames, track, cfg):
+    """One aperture regime per target for the whole night (§12.2): is the
+    field *target-tracked* — the stars trailed the same way the target
+    moves, so the target itself is round — rather than sidereal?
+
+    Decided by consensus over the target's in-FOV frames from the field-star
+    elongation (``star_trail_px``/``elong_pa``/``elong_coh`` in frames.ecsv)
+    versus the ephemeris trail: coherent, aligned with the target's motion,
+    significant, and on enough stars. One regime per night keeps a target's
+    aperture kind constant (mixing circle/capsule frame to frame would step
+    the curve). Falls back to sidereal (a capsule cannot miss flux) whenever
+    the shape is unreliable. Returns ``{slug: (is_round, info)}``.
+    """
+    if "star_trail_px" not in frames.colnames:      # frames.ecsv from before §12.2
+        return {str(s): (False, {"mode": "sidereal", "reason": "no_shape_columns"})
+                for s in set(str(x) for x in track["target"])}
+    shape = {str(f): (st, pa, co, ns) for f, st, pa, co, ns in zip(
+        frames["file"], np.asarray(frames["star_trail_px"], float),
+        np.asarray(frames["elong_pa"], float),
+        np.asarray(frames["elong_coh"], float),
+        np.asarray(frames["nstars"], float))}
+    out = {}
+    for slug in sorted(set(str(s) for s in track["target"])):
+        rows = track[(np.asarray(track["target"]) == slug)
+                     & np.asarray(track["in_fov"], dtype=bool)]
+        star, coh, nstars, dpa, leph = [], [], [], [], []
+        for r in rows:
+            s = shape.get(str(r["file"]))
+            if s is None or not np.isfinite(s[0]):
+                continue
+            pae = np.degrees(np.arctan2(float(r["y1"]) - float(r["y0"]),
+                                        float(r["x1"]) - float(r["x0"]))) % 180
+            star.append(s[0]); coh.append(s[2]); nstars.append(s[3])
+            dpa.append(abs((s[1] - pae + 90) % 180 - 90))
+            leph.append(float(r["trail_px"]))
+        if not star:
+            out[slug] = (False, {"mode": "sidereal", "reason": "no_shape"})
+            continue
+        m = {"star_trail_px": float(np.median(star)),
+             "elong_coh": float(np.median(coh)),
+             "n_stars": int(np.median(nstars)),
+             "align_deg": float(np.median(dpa)),
+             "ephem_trail_px": float(np.median(leph))}
+        is_round = bool(
+            m["n_stars"] >= cfg.trail_min_stars
+            and m["elong_coh"] >= cfg.trail_coh_min
+            and m["align_deg"] <= cfg.trail_align_deg
+            and m["ephem_trail_px"] > 0
+            and m["star_trail_px"] >= cfg.trail_star_frac * m["ephem_trail_px"])
+        out[slug] = (is_round, {"mode": "nonsidereal" if is_round else "sidereal",
+                                **{k: round(v, 2) for k, v in m.items()}})
+    return out
+
+
 def run(ctx: Context) -> dict:
     frames = ctx.store.read_table("frames.ecsv")
     frames = frames[~np.asarray(frames["rejected"])]
@@ -290,17 +348,30 @@ def run(ctx: Context) -> dict:
                            if ok) if sub_info.get("enabled") else frozenset())
     ref_ap = reference_aperture(ctx.config)
 
+    # is each target trailed (sidereal) or round (target-tracked)? one regime
+    # for the night, so its aperture kind stays constant (§12.2)
+    regime = _tracking_regime(frames, track, phot)
+    ctx.store.set_manifest_key("tracking", {s: info for s, (_, info)
+                                            in regime.items()})
+    for slug, (is_round, info) in regime.items():
+        if is_round:
+            log.info("%s: field is target-tracked (star trail %.1f px, coh "
+                     "%.2f, align %.0f deg) - the target is round, using a "
+                     "circle", slug, info["star_trail_px"], info["elong_coh"],
+                     info["align_deg"])
+
     jobs = []
     for fi, frame in enumerate(frames):
         fwhm = float(frame["fwhm_px"])
         radii_px, fixed = _ladder(ctx.config, fwhm, float(pixscale[fi]))
         rows = track[track["file"] == frame["file"]]
-        targets = [
-            {key: row[key] for key in
-             ("target", "x", "y", "x0", "y0", "x1", "y1", "trail_px",
-              "in_fov", "x_refined", "y_refined", "refined")}
-            for row in rows
-        ]
+        targets = []
+        for row in rows:
+            t = {key: row[key] for key in
+                 ("target", "x", "y", "x0", "y0", "x1", "y1", "trail_px",
+                  "in_fov", "x_refined", "y_refined", "refined")}
+            t["round"] = bool(regime.get(str(row["target"]), (False, {}))[0])
+            targets.append(t)
         sub_path = ""
         if sub_slugs and "file_sub" in frames.colnames:
             s = str(frame["file_sub"])
@@ -374,6 +445,7 @@ def run(ctx: Context) -> dict:
         "n_apertures": n_ap,
         "median_n_detected": int(np.median([len(r["xy"]) for r in results])),
         "n_contaminated": n_contam,
+        "n_round_targets": int(sum(is_round for is_round, _ in regime.values())),
     }
     n_sub = int(sum(t["subtracted"] for r in results for t in r["targets"]))
     if n_sub:

@@ -155,3 +155,10 @@ The hashes are what drives resuming: a step re-runs iff it is missing,
 failed, its config section changed (`config_hash`), or an upstream step
 re-ran (`upstream_hash`). Warnings collected per step are replayed in the
 end-of-run summary, so nothing scrolls away.
+
+Alongside `steps`, top-level keys record per-run facts: `tracking`
+(`{slug: {mode: "sidereal"|"nonsidereal", star_trail_px, elong_coh,
+align_deg, ephem_trail_px, n_stars}}`) — the aperture regime the photometry
+step chose for each target from the field-star elongation (sidereal → the
+target trails → capsule; non-sidereal/target-tracked → the target is round →
+circle); `subtract`, `control` similarly.

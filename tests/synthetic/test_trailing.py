@@ -32,6 +32,9 @@ work_dir = "{work}"
 id = "1997 NC1"
 positions = '{(data / "positions.ecsv").as_posix()}'
 
+[photometry]
+trail_min_stars = 8          # the test scenes are small (16 stars)
+
 [calibrate]
 method = "broeg"
 
@@ -56,11 +59,21 @@ def _run(tmp, name, **scene_kw):
     frames = Table.read(tmp / name / "frames.ecsv", format="ascii.ecsv")
     manifest = json.loads((tmp / name / "manifest.json").read_text())
     good = ~np.asarray(frames["rejected"])
-    return frames[good], manifest
+    return config, tmp / name, frames[good], manifest
+
+
+def _aperture_kinds(work, set_args=None):
+    if set_args:                                   # re-photometer with an override
+        assert main(["run", str(work[0]), "--from", "photometry",
+                     *set_args]) == 0
+        work = work[1]
+    t = Table.read(work / "phot/targets.ecsv", format="ascii.ecsv")
+    t = t[(np.asarray(t["target"]) == "1997_NC1") & np.asarray(t["valid"], bool)]
+    return [str(k) for k in t["aperture_kind"]]
 
 
 def test_nonsidereal_stars_are_flagged_trailed(tmp_path):
-    frames, manifest = _run(tmp_path, "nonsid", star_trail_substeps=25)
+    _, _, frames, manifest = _run(tmp_path, "nonsid", star_trail_substeps=25)
 
     trail = np.asarray(frames["star_trail_px"], dtype=float)
     coh = np.asarray(frames["elong_coh"], dtype=float)
@@ -83,7 +96,7 @@ def test_nonsidereal_stars_are_flagged_trailed(tmp_path):
 
 
 def test_sidereal_field_reads_round(tmp_path):
-    frames, manifest = _run(tmp_path, "sid")            # target trails, stars round
+    _, _, frames, manifest = _run(tmp_path, "sid")      # round target, round stars
     trail = np.asarray(frames["star_trail_px"], dtype=float)
     # round stars: the LENGTH is the discriminant (coherence can be non-zero
     # from pixel-grid elongation, so we do not assert on it here)
@@ -92,7 +105,44 @@ def test_sidereal_field_reads_round(tmp_path):
 
 
 def test_columns_present_and_finite(tmp_path):
-    frames, _ = _run(tmp_path, "cols")
+    _, _, frames, _ = _run(tmp_path, "cols")
     for col in ("star_trail_px", "elong_pa", "elong_coh"):
         assert col in frames.colnames
         assert np.isfinite(np.asarray(frames[col], dtype=float)).all(), col
+
+
+# -- phase 2: the aperture decision keys off who is trailed --------------------
+
+def test_sidereal_trailed_target_gets_capsule(tmp_path):
+    """Sidereal tracking: the target trails, the stars are round -> capsule."""
+    config, work, _, manifest = _run(tmp_path, "sidcap", trail_substeps=25)
+    assert manifest["tracking"]["1997_NC1"]["mode"] == "sidereal"
+    assert manifest["steps"]["photometry"]["metrics"]["n_round_targets"] == 0
+    kinds = _aperture_kinds(work)
+    assert kinds.count("capsule") > 0.7 * len(kinds), kinds
+
+
+def test_nonsidereal_round_target_gets_circle(tmp_path):
+    """Target-tracked: the stars trail, the target is round -> circle, even
+    though the ephemeris predicts a long trail (which blindly gave a capsule
+    before). This is the phase-2 fix."""
+    config, work, _, manifest = _run(tmp_path, "nscirc", star_trail_substeps=25)
+    tr = manifest["tracking"]["1997_NC1"]
+    assert tr["mode"] == "nonsidereal", tr
+    assert manifest["steps"]["photometry"]["metrics"]["n_round_targets"] == 1
+    # the ephemeris trail is genuinely long, so blind auto would have capsuled
+    assert tr["ephem_trail_px"] > 3.0
+    kinds = _aperture_kinds(work)
+    assert set(kinds) == {"circle"}, kinds
+
+
+def test_on_forces_capsule_over_the_shape(tmp_path):
+    config, work, _, _ = _run(tmp_path, "onforce", star_trail_substeps=25)
+    kinds = _aperture_kinds((config, work), set_args=["--set", "photometry.trail=on"])
+    assert kinds.count("capsule") > 0.7 * len(kinds), kinds
+
+
+def test_off_forces_circle(tmp_path):
+    config, work, _, _ = _run(tmp_path, "offforce", trail_substeps=25)
+    kinds = _aperture_kinds((config, work), set_args=["--set", "photometry.trail=off"])
+    assert set(kinds) == {"circle"}, kinds

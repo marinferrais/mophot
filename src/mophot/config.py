@@ -111,7 +111,24 @@ class PhotometryConfig:
     # frame via the WCS): comet coma photometry, whose physical aperture must
     # not breathe with the seeing the way an FWHM-scaled one does
     fixed_aperture_arcsec: list[float] = field(default_factory=list)
+    # "auto": capsule only when the target is genuinely trailed - the
+    # ephemeris predicts a trail AND the field stars are NOT trailed the
+    # same way (i.e. sidereal tracking, not target-tracked). "on": force a
+    # capsule at the ephemeris trail (you tracked sidereally; overrides the
+    # star-shape test, e.g. a sparse field). "off": force a circle (you
+    # tracked the target; it is round).
     trail: str = "auto"  # auto | on | off
+    # the star-shape test behind "auto" (per target, one regime for the
+    # night): the field is target-tracked (-> round target -> circle) when
+    # the star elongation is coherent (>= trail_coh_min), aligned with the
+    # target's motion (within trail_align_deg), significant (median
+    # star_trail_px >= trail_star_frac x the ephemeris trail), and measured
+    # on enough stars (>= trail_min_stars); otherwise it falls back to the
+    # ephemeris (the safe default: a capsule cannot miss flux).
+    trail_coh_min: float = 0.6
+    trail_align_deg: float = 20.0
+    trail_star_frac: float = 0.3
+    trail_min_stars: int = 30
     n_jobs: int = 1
 
 
@@ -533,7 +550,11 @@ id = ""                    # default: OBJECT header
 # relative_radii = { start = 0.1, stop = 5.0, n = 30 }
 # fixed_aperture_px = []       # non-empty -> fixed-pixel ladder
 # fixed_aperture_arcsec = []   # non-empty -> fixed on-sky ladder (comet coma)
-# trail = "auto"           # auto | on | off
+# trail = "auto"           # auto (capsule only if genuinely trailed) | on (force capsule) | off (force circle)
+# trail_coh_min = 0.6      # star-elongation coherence to call the field target-tracked
+# trail_align_deg = 20.0   # ...its PA must align with the target's motion within this
+# trail_star_frac = 0.3    # ...and the star trail be >= this fraction of the ephemeris trail
+# trail_min_stars = 30     # ...measured on at least this many stars (else assume sidereal)
 # n_jobs = 1
 
 [calibrate]

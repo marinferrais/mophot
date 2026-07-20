@@ -139,9 +139,26 @@ for a fixed *pixel* ladder; set only one of the two.)
 
 ## Trailed targets and matched-filter photometry
 
-A fast mover trails during the exposure; the pipeline measures it with a
-**capsule** aperture by default (`[photometry] trail = auto|on|off`), with
-the trail geometry taken from the ephemeris rates — nothing is fitted. For
+A fast mover trails during the exposure — *if* the mount tracked sidereally.
+Track it on the target instead and the target is round while the **stars**
+trail. `[photometry] trail` decides the aperture accordingly:
+
+- `auto` (default): a **capsule** (trail geometry from the ephemeris rates,
+  nothing fitted) only when the target is genuinely trailed. The photometry
+  step checks the field-star elongation recorded by ingest
+  (`star_trail_px`/`elong_pa`/`elong_coh`): if the stars are trailed *the
+  same way the target moves* — coherent, aligned with the target's motion,
+  significant, over enough stars (`trail_coh_min`, `trail_align_deg`,
+  `trail_star_frac`, `trail_min_stars`) — the field is target-tracked, the
+  target is round, and it gets a **circle**. One regime is fixed per target
+  for the night (so its aperture kind never flips mid-curve), recorded under
+  `tracking` in the manifest; it falls back to a capsule whenever the star
+  shape is unreliable (sparse field), since a capsule cannot miss flux.
+- `on`: force a capsule at the ephemeris trail (you tracked sidereally;
+  overrides the star-shape test — use on a sparse field).
+- `off`: force a circle (you tracked the target).
+
+For
 *faint* trailed targets there is a higher-SNR option: **matched-filter
 trail photometry**. The photometry step always fits the trail model
 (a Gaussian PSF from the frame's measured FWHM, convolved with the known
