@@ -11,6 +11,8 @@ Pure library: arrays in, arrays out — no file access, no imports from
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 from astropy.stats import sigma_clipped_stats
 from eloy import detection, photometry, psf, utils
@@ -23,16 +25,67 @@ ANNULUS_INNER_FWHM = 5.0      # background sampled outside the seeing disk
 ANNULUS_MIN_WIDTH_FWHM = 3.0  # a wide (comet) aperture still gets a real annulus
 
 
+@dataclass
+class FieldShape:
+    """Field-star elongation summary — the tracking/trailing diagnostic.
+
+    ``trail_px`` is the median ``major - minor`` axis length (0 for round
+    stars, ~the trail length when the field is trailed); ``pa_deg`` the
+    position angle of the *coherent* elongation in the pixel frame (same
+    convention as the ephemeris trail: measured from +x to +y, folded to
+    ``[0, 180)`` since an axis has no head); ``coherence`` in ``[0, 1]`` is
+    how aligned the per-star elongations are — high when a common cause
+    (tracking) stretches every star the same way, low for noise/undersampled
+    PSFs; ``n`` the stars used.
+    """
+
+    trail_px: float
+    pa_deg: float
+    coherence: float
+    n: int
+
+
+_EMPTY_SHAPE = FieldShape(np.nan, np.nan, np.nan, 0)
+
+
+def _field_shape(regions) -> FieldShape:
+    """Median elongation length and its coherent position angle over the
+    detected regions (see :class:`FieldShape`)."""
+    lengths, angles = [], []
+    for r in regions:
+        a, b = float(r.axis_major_length), float(r.axis_minor_length)
+        if a <= 0:
+            continue
+        lengths.append(a - b)
+        # skimage ``orientation`` (row-axis -> major axis) to a pixel-frame
+        # (x, y) position angle matching the ephemeris trail's atan2(dy, dx)
+        angles.append(np.arctan2(np.cos(r.orientation), np.sin(r.orientation)))
+    if not lengths:
+        return _EMPTY_SHAPE
+    lengths = np.asarray(lengths)
+    angles = np.asarray(angles)
+    L = np.clip(lengths, 0.0, None)
+    # double-angle vector average: an axis repeats every 180 deg, so combine
+    # 2*PA, then halve. |resultant| / sum(L) is the alignment coherence.
+    cx = float(np.sum(L * np.cos(2 * angles)))
+    cy = float(np.sum(L * np.sin(2 * angles)))
+    sumL = float(np.sum(L))
+    coh = float(np.hypot(cx, cy) / sumL) if sumL > 0 else 0.0
+    pa = np.degrees(0.5 * np.arctan2(cy, cx)) % 180.0
+    return FieldShape(float(np.median(lengths)), pa, coh, len(lengths))
+
+
 def detect_sources(data, threshold=DETECTION_THRESHOLD, opening=OPENING):
-    """Detect field sources; returns ``(coords, peaks, ellipticity)``.
+    """Detect field sources; returns ``(coords, peaks, ellipticity, shape)``.
 
     ``coords`` is ``(n, 2)`` pixel ``(x, y)`` sorted brightest-first by peak;
     ``peaks`` the per-source maximum (ADU); ``ellipticity`` the median source
-    ellipticity (1 - b/a) — a tracking/trailing diagnostic.
+    ellipticity (1 - b/a); ``shape`` a :class:`FieldShape` (elongation length,
+    coherent position angle, coherence) — the tracking/trailing diagnostic.
     """
     regions = detection.stars_detection(data, threshold=threshold, opening=opening)
     if not regions:
-        return np.empty((0, 2)), np.empty(0), np.nan
+        return np.empty((0, 2)), np.empty(0), np.nan, _EMPTY_SHAPE
     coords = np.array([(r.centroid[1], r.centroid[0]) for r in regions])
     peaks = np.array([float(getattr(r, "max_intensity", np.nan)) for r in regions])
     if not np.isfinite(peaks).all():
@@ -42,7 +95,8 @@ def detect_sources(data, threshold=DETECTION_THRESHOLD, opening=OPENING):
     ellip = [1.0 - r.minor_axis_length / r.major_axis_length
              for r in regions if r.major_axis_length > 0]
     order = np.argsort(peaks)[::-1]
-    return coords[order], peaks[order], float(np.median(ellip)) if ellip else np.nan
+    return (coords[order], peaks[order],
+            float(np.median(ellip)) if ellip else np.nan, _field_shape(regions))
 
 
 def estimate_fwhm(data, coords, saturated=SATURATED, cutout_size=(50, 50)):

@@ -112,7 +112,7 @@ def _measure_one(args):
         with fits.open(sub_path, memmap=False) as hdul:
             data_sub = np.asarray(hdul[0].data, dtype=np.float32)
 
-    coords, peaks, _ = detect.detect_sources(data)
+    coords, peaks, _, _ = detect.detect_sources(data)
     if len(coords):
         flux, sky = detect.measure_sources(data, coords, radii_px,
                                            ANNULUS_OUT_FWHM, fwhm)

@@ -112,6 +112,8 @@ def make_night(
                                  # do not combine with variable_star)
     trail_substeps=1,            # > 1 -> render the target as a real trail
                                  # (PSF sub-steps over the open-shutter motion)
+    star_trail_substeps=1,       # > 1 -> non-sidereal tracking: STARS trail
+                                 # (along -target motion), the target is round
     transparency_amp=0.05,       # per-frame throughput variations
     field_drift_step=(0.0, 0.0),  # px/frame star drift (non-sidereal tracking)
     object_name="1997 NC1",
@@ -197,9 +199,23 @@ def make_night(
 
         sig_i = float(sigma_series[i])
         img = np.full(shape, background, dtype=float)
+        # non-sidereal tracking: the mount follows the target, so the STARS
+        # trail by the target's open-shutter sky motion, in the opposite sense
+        star_vec = (-step * (exptime / cadence_s)
+                    if star_trail_substeps > 1 else None)
+        star_fsub = ((np.arange(star_trail_substeps) + 0.5) / star_trail_substeps
+                     - 0.5)
         for k in range(len(star_flux)):
             flux_k = vflux[i] if (variable_star and k == 0) else star_flux[k]
-            img += transparency[i] * _gaussian(shape, sx[k], sy[k], flux_k, sig_i)
+            if star_vec is not None:
+                for fsub in star_fsub:
+                    img += transparency[i] * _gaussian(
+                        shape, sx[k] + star_vec[0] * fsub,
+                        sy[k] + star_vec[1] * fsub,
+                        flux_k / star_trail_substeps, sig_i)
+            else:
+                img += transparency[i] * _gaussian(
+                    shape, sx[k], sy[k], flux_k, sig_i)
         if coma_sigma_px:
             # nucleus (point, seeing-limited) + coma (broad, seeing added in
             # quadrature): flux enclosed within R depends on R, so an aperture

@@ -351,7 +351,7 @@ def scale_stars(data: np.ndarray, avoid_xy: np.ndarray, r_excl: float,
     (xy, flux in a fixed 2-FWHM aperture), positions near ``avoid_xy``
     (the targets' grid tracks) excluded so a target can never bias the scale."""
     filled = np.where(np.isfinite(data), data, 0.0)
-    coords, _, _ = detect.detect_sources(filled)
+    coords, _, _, _ = detect.detect_sources(filled)
     if len(coords) == 0:
         return coords.reshape(0, 2), np.empty(0)
     flux, _ = detect.measure_sources(filled, coords,
@@ -372,7 +372,7 @@ def select_stamps(template: np.ndarray, tmpl_bad: np.ndarray,
     """Kernel-fit stars on the template: bright, far from every target's
     track, clean surroundings, not saturated. Returns (n, 2) grid pixels."""
     filled = np.where(np.isfinite(template), template, 0.0)
-    coords, peaks, _ = detect.detect_sources(filled)
+    coords, peaks, _, _ = detect.detect_sources(filled)
     if len(coords) == 0:
         raise ValueError("no stars detected on the template for kernel stamps")
     order = np.argsort(peaks)[::-1]

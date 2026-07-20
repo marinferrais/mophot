@@ -148,7 +148,8 @@ def run(ctx: Context) -> dict:
         row = {
             "file": path, "jd_mid": np.nan, "exptime": np.nan, "filter": "",
             "band": "", "airmass": np.nan, "fwhm_px": np.nan,
-            "ellipticity": np.nan, "bkg_median": np.nan, "bkg_rms": np.nan,
+            "ellipticity": np.nan, "star_trail_px": np.nan, "elong_pa": np.nan,
+            "elong_coh": np.nan, "bkg_median": np.nan, "bkg_rms": np.nan,
             "nstars": 0, "sat_frac": np.nan, "wcs_ok": False,
             "pixscale_arcsec": np.nan,
             "plate_solved": False, "wcs_rms_arcsec": np.nan, "wcs_nmatch": -1,
@@ -212,7 +213,13 @@ def run(ctx: Context) -> dict:
         except (TypeError, ValueError):
             pass
         row["bkg_median"], row["bkg_rms"], row["sat_frac"] = detect.frame_stats(data)
-        coords, _, row["ellipticity"] = detect.detect_sources(data)
+        coords, _, row["ellipticity"], shape = detect.detect_sources(data)
+        # field-star elongation: the trailing diagnostic (§12.2) — a trailed
+        # field (non-sidereal tracking) shows a coherent star_trail_px along
+        # elong_pa; a sidereal field's stars are round (star_trail_px ~ 0)
+        row["star_trail_px"] = shape.trail_px
+        row["elong_pa"] = shape.pa_deg
+        row["elong_coh"] = shape.coherence
         row["nstars"] = len(coords)
         if len(coords):
             row["fwhm_px"] = detect.estimate_fwhm(data, coords)
@@ -273,12 +280,20 @@ def run(ctx: Context) -> dict:
         if reason:
             log.warning("rejected (%s): %d frame(s)", reason,
                         int((frames["reject_reason"] == reason).sum()))
+    star_trail = np.asarray(frames["star_trail_px"], dtype=float)[good]
+    coh = np.asarray(frames["elong_coh"], dtype=float)[good]
     metrics = {
         "n_frames": len(frames),
         "n_rejected": n_rej,
         "observatory": observatory,
         "band": str(frames["band"][np.argmax(good)]),
         "median_fwhm_px": round(med_fwhm, 2),
+        # trailing diagnostic: a large, coherent median star trail means the
+        # stars are trailed (non-sidereal tracking -> a round target)
+        "median_star_trail_px": (round(float(np.nanmedian(star_trail)), 2)
+                                 if np.isfinite(star_trail).any() else None),
+        "median_elong_coh": (round(float(np.nanmedian(coh)), 2)
+                             if np.isfinite(coh).any() else None),
         "primary_target": target_slug(primary),
     }
 

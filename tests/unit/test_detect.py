@@ -32,7 +32,7 @@ def frame(tmp_path_factory):
 
 def test_detects_the_injected_stars(frame):
     data, truth = frame
-    coords, peaks, ellip = detect_sources(data)
+    coords, peaks, ellip, shape = detect_sources(data)
     # every injected star + the target has a detection within 1 px
     injected = np.vstack([truth.star_xy, truth.target_xy[0]])
     for x, y in injected:
@@ -40,11 +40,46 @@ def test_detects_the_injected_stars(frame):
         assert d.min() < 1.0
     assert peaks[0] >= peaks[-1]                # brightest first
     assert ellip < 0.35                          # round PSFs
+    assert shape.trail_px < 1.0                   # a sidereal field is round
+    assert shape.n >= len(truth.star_xy)
+
+
+def test_field_shape_flags_trailed_stars():
+    """A field trailed along a known axis reads back as a coherent
+    elongation of the right length and position angle (the tracking
+    diagnostic); a round field does not."""
+    yy, xx = np.mgrid[0:180, 0:180].astype(float)
+    sig, dx, dy = 1.5, 8.0, 4.0                       # trail PA = atan2(4, 8)
+    centres = [(40, 45), (90, 70), (130, 110), (55, 130), (120, 50)]
+
+    def render(trailed):
+        img = np.full((180, 180), 100.0)
+        subs = (np.arange(21) + 0.5) / 21 - 0.5 if trailed else [0.0]
+        for cx, cy in centres:
+            for f in subs:
+                img += 4e4 / len(subs) / (2 * np.pi * sig ** 2) * np.exp(
+                    -(((xx - cx - dx * f) ** 2 + (yy - cy - dy * f) ** 2)
+                      / (2 * sig ** 2)))
+        return img + np.random.default_rng(0).normal(0, 3, (180, 180))
+
+    _, _, _, trail = detect_sources(render(True))
+    assert trail.trail_px > 4.0                        # elongated
+    assert trail.coherence > 0.9                        # all the same way
+    expected_pa = np.degrees(np.arctan2(dy, dx))
+    assert abs((trail.pa_deg - expected_pa + 90) % 180 - 90) < 8.0
+
+    # a round field: the primary discriminant is the LENGTH, not coherence -
+    # pixel-grid undersampling gives even round stars a small elongation that
+    # can be coherent (aligned with the axes), so Phase 2 must gate on
+    # star_trail_px and only then use coherence to attribute it to tracking
+    _, _, _, round_ = detect_sources(render(False))
+    assert round_.trail_px < 1.0
+    assert round_.trail_px < 0.25 * trail.trail_px
 
 
 def test_fwhm_recovered(frame):
     data, truth = frame
-    coords, _, _ = detect_sources(data)
+    coords, _, _, _ = detect_sources(data)
     fwhm = estimate_fwhm(data, coords, cutout_size=(21, 21))
     assert fwhm == pytest.approx(truth.fwhm_px, rel=0.2)
 

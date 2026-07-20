@@ -47,6 +47,7 @@ Written by ingest; later steps append columns.
 | `file` | the FITS frame |
 | `jd_mid`, `exptime`, `filter`, `band`, `airmass` | as observed (`band` via the registry's filter→band map) |
 | `fwhm_px`, `ellipticity`, `bkg_median`, `bkg_rms`, `nstars`, `sat_frac` | measured image quality |
+| `star_trail_px`, `elong_pa`, `elong_coh` | field-star elongation — the trailing diagnostic. `star_trail_px` is the median `major − minor` axis length (≈0 for round stars, ≈ the trail length when the field is trailed); `elong_pa` its position angle (deg, `[0, 180)`, same convention as the ephemeris trail); `elong_coh` in `[0, 1]` how aligned the per-star elongations are (high only when a common cause — non-sidereal tracking — stretches every star the same way). Round sidereal field → small `star_trail_px`, low `elong_coh`; target-tracked field → large coherent trail along the target's motion axis |
 | `wcs_ok` | the header WCS parsed and is non-degenerate |
 | `plate_solved`, `wcs_rms_arcsec`, `wcs_nmatch` | the astrometric provenance stamped by phot_calib (`PLTSOLVD`/`WCSRMS`/`WCSNMTCH` keywords); frames solved elsewhere carry False/NaN/−1 |
 | `quality_weight` | continuous 0–1 weight used downstream |
