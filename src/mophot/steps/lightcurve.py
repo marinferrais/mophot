@@ -349,7 +349,9 @@ def run(ctx: Context) -> dict:
             binned = binned_curve(jd, curve.mag, curve.err_pho, good,
                                   cfg.bin_size, beta)
             stem = stem_for(slug, manifest, frames)
-            write_rst(ctx.store.prepare(f"lightcurves/{stem}.rst"), lc)
+            out_rst = ctx.store.prepare(f"lightcurves/{stem}.rst")
+            log.info(f"wrote {out_rst}")
+            write_rst(out_rst, lc)
             write_alcdef(ctx.store.prepare(f"lightcurves/{stem}_alcdef.txt"),
                          lc, ctx.config.metadata)
             write_npz(ctx.store.prepare(f"lightcurves/{stem}.npz"), lc, binned)
