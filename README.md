@@ -32,19 +32,36 @@ real nights.
 
 Requires Python ≥ 3.11.
 
-```
+```bash
 pip install git+https://github.com/marinferrais/mophot.git
 ```
 
-or, from a clone (editable, for development — installs the dev tools too):
+This pulls the shared suite core (`photsuite-core`) from GitHub automatically
+and puts the `mophot` command on your PATH. To install it as an isolated tool
+available everywhere, use [uv](https://docs.astral.sh/uv/):
 
+```bash
+uv tool install git+https://github.com/marinferrais/mophot.git
 ```
+
+Nicer asteroid-name resolution is an optional extra:
+
+```bash
+pip install "mophot[rocks] @ git+https://github.com/marinferrais/mophot.git"
+```
+
+### Development
+
+Clone the repo and sync. `uv sync` resolves `photsuite-core` from
+`../photsuite_core` as an editable checkout, so clone it alongside; or use
+`pip install -e .` to pull the shared core from GitHub instead.
+
+```bash
 git clone https://github.com/marinferrais/mophot.git
 cd mophot
-uv sync                          # or: pip install -e . --group dev  (pip >= 25.1)
+uv sync
+uv run pytest
 ```
-
-Either way the `mophot` command ends up on your PATH.
 
 ## Usage
 

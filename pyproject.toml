@@ -19,9 +19,10 @@ dependencies = [
     "eloy>=0.0.11b0",
     "matplotlib>=3.7",
     # shared suite core: registry mechanics + bundled observatories.toml,
-    # rocks naming, logging building blocks. Resolved from the sibling
-    # checkout via [tool.uv.sources] until it is published.
-    "photsuite-core>=0.1",
+    # rocks naming, logging building blocks. A git dependency so a plain
+    # `pip install git+<this repo>` resolves it too; [tool.uv.sources] below
+    # overrides to the local checkout for development.
+    "photsuite-core @ git+https://github.com/marinferrais/photsuite_core.git",
     "reproject>=0.13",
     "photutils>=1.10",
 ]
