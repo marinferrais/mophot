@@ -106,7 +106,7 @@ def _init_config(path: Path) -> int:
         print(f"error: {path} already exists", file=sys.stderr)
         return 1
     path.write_text(TEMPLATE, encoding="utf-8")
-    print(f"wrote {path} - edit [paths]/[target] and run: mophot run {path}")
+    print(f"wrote {path.resolve()} - edit [paths]/[target] and run: mophot run {path}")
     return 0
 
 
