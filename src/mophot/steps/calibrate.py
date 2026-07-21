@@ -77,7 +77,13 @@ def _load_sources(store):
                           "near_target", "near_edge")}
             for i in range(len(files))
         ]
-    return files, per_frame
+        # per-frame comp trail length (>0 when the comps were measured in
+        # stadium apertures); absent in sources.npz written before this landed
+        comp_trail = np.array(
+            [float(npz[f"f{i:05d}_comp_trail"])
+             if f"f{i:05d}_comp_trail" in npz.files else 0.0
+             for i in range(len(files))], dtype=float)
+    return files, per_frame, comp_trail
 
 
 def _edge_dist(xy, nx, ny):
@@ -94,11 +100,21 @@ def _instrument(manifest):
         dark_current=0.0)
 
 
-def _m_err(matrix, sky, radii_px, fwhm, params):
-    """(n_ap, n_star, n_time) instrumental-magnitude errors (CCD model)."""
-    n_pix = np.pi * radii_px ** 2                             # (n_ap, n_time)
+def _m_err(matrix, sky, radii_px, fwhm, params, comp_trail=None):
+    """(n_ap, n_star, n_time) instrumental-magnitude errors (CCD model).
+
+    ``comp_trail`` (n_time, px) is the per-frame comparison-star trail length:
+    on a target-tracked night the comps were measured in stadium apertures, so
+    the aperture and annulus pixel counts become stadium areas (``pi r^2 +
+    2 r L``) rather than circles — the extra sky/read noise a longer aperture
+    collects. Zero (the default) recovers the circular model."""
+    L = (np.zeros(radii_px.shape[1]) if comp_trail is None
+         else np.asarray(comp_trail, dtype=float))
+    n_pix = np.pi * radii_px ** 2 + 2.0 * radii_px * L[None, :]   # (n_ap, n_time)
     r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
-    n_ann = np.maximum(np.pi * ((ANNULUS_OUT_FWHM * fwhm) ** 2 - r_in ** 2), 1.0)
+    r_out = ANNULUS_OUT_FWHM * fwhm
+    n_ann = np.maximum(np.pi * (r_out ** 2 - r_in ** 2)
+                       + 2.0 * (r_out - r_in) * L, 1.0)
     with np.errstate(invalid="ignore"):
         relvar = ccd_relative_variance(
             matrix, n_pix[:, None, :], n_ann[None, None, :],
@@ -222,7 +238,7 @@ def run(ctx: Context) -> dict:
 
     frames = ctx.store.read_table("frames.ecsv")
     frames = frames[~np.asarray(frames["rejected"])]
-    files, per_frame = _load_sources(ctx.store)
+    files, per_frame, comp_trail = _load_sources(ctx.store)
     n_time = len(files)
     if n_time != len(frames):
         raise StepError("frames.ecsv and sources.npz disagree — rerun photometry")
@@ -370,7 +386,8 @@ def run(ctx: Context) -> dict:
     if method in ("broeg_zp", "zeropoint") and regime == "tracked":
         comp_flux_kept = matrix[:, kept, :]
         m_inst = instrumental_mag(comp_flux_kept)
-        m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px, fwhm, params)
+        m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px, fwhm, params,
+                       comp_trail)
         valid_pf = np.isfinite(m_inst[ref_ap]).T
         zp, zp_err, n_used, color_coeff, _good = zeropoints_matrix(
             m_inst, m_err, cat_mag_comp, cat_err_comp, valid_pf,
@@ -403,7 +420,7 @@ def run(ctx: Context) -> dict:
             comp_flux_kept = matrix[:, kept, :]
             m_inst = instrumental_mag(comp_flux_kept)[ref_ap].T   # (t, star)
             m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px,
-                           fwhm, params)[ref_ap].T
+                           fwhm, params, comp_trail)[ref_ap].T
             _M, zp_frame, n_used = ubercal_fixed(
                 m_inst, m_err, np.isfinite(m_inst))
             zp[ref_ap] = -zp_frame            # mag_cal = m_inst + zp

@@ -18,6 +18,7 @@ from mophot.phot.detect import (  # noqa: E402
     masked_annulus_background,
     measure_forced_circle,
     measure_sources,
+    measure_sources_stadium,
 )
 
 
@@ -101,6 +102,34 @@ def test_measure_sources_recovers_star_fluxes(frame):
     # widest aperture captures ~all the flux
     assert flux[:, 2] == pytest.approx(expected, rel=0.05)
     assert sky == pytest.approx(np.full(len(sky), truth.background), rel=0.05)
+
+
+def test_measure_sources_stadium_recovers_trailed_flux():
+    """On a target-tracked night every field star trails the same way; the
+    shared-vector stadium aperture recovers the full trailed flux where a
+    circle of the same cap radius (measure_sources) misses the ends."""
+    back, total, sigma, n_steps = 100.0, 6e4, 1.8, 40
+    trail = np.array([20.0, 0.0])                    # 20 px along +x
+    centres = np.array([[60.0, 55.0], [110.0, 80.0], [80.0, 115.0]])
+    yy, xx = np.mgrid[0:170, 0:170]
+    img = np.full((170, 170), back)
+    for cx, cy in centres:
+        for f in np.linspace(-0.5, 0.5, n_steps):
+            img += (total / n_steps / (2 * np.pi * sigma ** 2)) * np.exp(
+                -(((xx - cx - trail[0] * f) ** 2
+                   + (yy - cy - trail[1] * f) ** 2) / (2 * sigma ** 2)))
+    fwhm = 2.355 * sigma
+    radii = np.array([4.0 * sigma])
+
+    cap_flux, cap_sky, L = measure_sources_stadium(
+        img, centres, radii, trail, 6.0, fwhm)
+    assert L == pytest.approx(20.0)
+    assert cap_sky == pytest.approx(np.full(3, back), rel=0.02)
+    assert cap_flux[:, 0] == pytest.approx(np.full(3, total), rel=0.05)
+
+    # a circle of the same cap radius at the centroid misses the trail flux
+    circ_flux, _ = measure_sources(img, centres, radii, 6.0, fwhm)
+    assert np.all(circ_flux[:, 0] < 0.8 * total)
 
 
 def test_forced_circle_matches_field_measurement(frame):

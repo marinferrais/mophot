@@ -161,4 +161,8 @@ Alongside `steps`, top-level keys record per-run facts: `tracking`
 align_deg, ephem_trail_px, n_stars}}`) — the aperture regime the photometry
 step chose for each target from the field-star elongation (sidereal → the
 target trails → capsule; non-sidereal/target-tracked → the target is round →
-circle); `subtract`, `control` similarly.
+circle); `subtract`, `control` similarly. On a target-tracked night the
+field stars trail the same way, so the **comparison stars are measured in
+matching capsules** too (length = the ephemeris trail; recorded per frame in
+`sources.npz` as `comp_trail`), and the calibration noise model uses the
+stadium aperture area accordingly.

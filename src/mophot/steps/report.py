@@ -80,6 +80,7 @@ def run(ctx: Context) -> dict:
     if do_video:
         from ..viz.video import render_movie
         from .ingest import sanitize_wcs_header
+        from .photometry import ANNULUS_OUT_FWHM
 
         track = ctx.store.read_table("track.ecsv")
         comps = ctx.store.read_table("calib/comps.ecsv")
@@ -100,7 +101,7 @@ def run(ctx: Context) -> dict:
                 manifest.get("control", {}), sanitize_wcs_header,
                 fps=cfg.video_fps, step=max(1, int(cfg.video_step)),
                 matrix=matrix, control=control, catalog=catalog,
-                targets=targets_tbl)
+                targets=targets_tbl, annulus_out_fwhm=ANNULUS_OUT_FWHM)
             if out is not None:
                 log.info("wrote %s", out)
                 metrics["movie"] = out.name

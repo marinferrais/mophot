@@ -146,3 +146,31 @@ def test_off_forces_circle(tmp_path):
     config, work, _, _ = _run(tmp_path, "offforce", trail_substeps=25)
     kinds = _aperture_kinds((config, work), set_args=["--set", "photometry.trail=off"])
     assert set(kinds) == {"circle"}, kinds
+
+
+# -- comparison stars follow the field: capsules when the field is trailed -----
+
+def _comp_trail(work):
+    with np.load(work / "phot/sources.npz") as z:
+        return np.array([float(z[k]) for k in z.files
+                         if k.endswith("_comp_trail")])
+
+
+def test_nonsidereal_comps_measured_as_capsules(tmp_path):
+    """Target-tracked: the field stars trail, so the comparison stars are
+    measured in stadium apertures (comp_trail_len > 0 in sources.npz) of the
+    same length the mount imposed — the ephemeris trail."""
+    _, work, _, manifest = _run(tmp_path, "nscomp", star_trail_substeps=25)
+    assert manifest["tracking"]["1997_NC1"]["mode"] == "nonsidereal"
+    ct = _comp_trail(work)
+    assert (ct > 0).all(), ct
+    assert np.median(ct) == pytest.approx(
+        manifest["tracking"]["1997_NC1"]["ephem_trail_px"], rel=0.15)
+
+
+def test_sidereal_comps_stay_circular(tmp_path):
+    """Sidereal: the stars are round, so the comps keep circular apertures
+    (comp_trail_len == 0) even though the target itself trails."""
+    _, work, _, manifest = _run(tmp_path, "sidcomp", trail_substeps=25)
+    assert manifest["tracking"]["1997_NC1"]["mode"] == "sidereal"
+    assert (_comp_trail(work) == 0).all()

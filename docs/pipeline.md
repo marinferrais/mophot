@@ -158,6 +158,14 @@ trail. `[photometry] trail` decides the aperture accordingly:
   overrides the star-shape test — use on a sparse field).
 - `off`: force a circle (you tracked the target).
 
+When the field is target-tracked (the target got a circle) the **comparison
+stars trail too**, so they are measured in matching capsules — the ephemeris
+trail length along the field's elongation axis — instead of circles, and the
+ensemble noise model uses the stadium aperture area. The whole field then
+sits on one consistent aperture shape (the diagnostic movie draws the comps
+as capsules to match). `on` keeps the comps circular (you asserted the stars
+are round).
+
 For
 *faint* trailed targets there is a higher-SNR option: **matched-filter
 trail photometry**. The photometry step always fits the trail model

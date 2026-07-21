@@ -3,6 +3,24 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
+## 2026-07-21 — comparison stars follow the field trail
+
+- **Trailed comparison stars get capsule apertures.** On a target-tracked
+  (non-sidereal) night the field stars trail the same way the mount moved,
+  so the comparison ensemble is now measured in stadium (capsule) apertures
+  matching the target's ephemeris trail instead of circles that clip the
+  trailed flux. New `detect.measure_sources_stadium` (one supersampled
+  template reused at every source — no per-star integration);
+  `photometry` records the per-frame `comp_trail` in `sources.npz`, and the
+  calibration noise model (`calibrate._m_err`) uses the stadium aperture and
+  annulus areas so capsule comps are not under-weighted. Comps get the
+  opposite aperture kind of the target (target round → comps capsule; target
+  trailed → comps circle); `trail=on` keeps them circular.
+- **Diagnostic movie cutouts** now draw the target's sky annulus (a stadium
+  annulus when trailed) and the apertures of the comparison/control stars
+  that fall in the window — comps as capsules to match the measurement. The
+  annulus is drawn dashed and opaque so it survives video compression.
+
 ## 2026-07-16 — suite review batches A–E
 
 - **Ingest reads phot_calib's plate-solve provenance** (the suite

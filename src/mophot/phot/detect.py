@@ -17,6 +17,8 @@ import numpy as np
 from astropy.stats import sigma_clipped_stats
 from eloy import detection, photometry, psf, utils
 
+from .apertures import segment_distance
+
 # phot_diff defaults, proven on the golden nights
 DETECTION_THRESHOLD = 2.0     # detection threshold (eloy units)
 OPENING = 3                   # morphological opening (blend/noise suppression)
@@ -147,6 +149,64 @@ def measure_sources(data, coords, radii_px, annulus_out_fwhm, fwhm):
     r_in, r_out = annulus_radii(radii_px, annulus_out_fwhm, fwhm)
     sky = photometry.annulus_sigma_clip_median(data, coords, r_in, r_out)
     return flux - sky[:, None] * aperture_area[None, :], sky
+
+
+def measure_sources_stadium(data, coords, radii_px, trail_vec, annulus_out_fwhm,
+                            fwhm, subpix=5):
+    """Stadium (capsule) ladder photometry for field sources that are all
+    trailed the same way — a target-tracked night trails every star by the
+    mount's motion. ``trail_vec`` is the shared trail vector (pixels; length
+    and direction taken from the tracked target's ephemeris). Each source is
+    summed in a stadium of that length along that axis, cap radii ``radii_px``,
+    over the same non-masked annulus as :func:`measure_sources`.
+
+    All the stadiums are congruent, so the supersampled coverage is built once
+    on a canonical window and reused at each pixel-rounded source centre (the
+    sub-pixel centring error is negligible for the ensemble and averages out).
+    Returns ``(flux, sky, trail_len)`` — ``(n_coords, n_aperture)`` fluxes, the
+    ``(n_coords,)`` per-source background, and the trail length used. Sources
+    whose window runs off the frame are left NaN (they are near-edge rejects
+    anyway)."""
+    radii = np.asarray(radii_px, dtype=float)
+    n, n_ap = len(coords), len(radii)
+    L = float(np.hypot(trail_vec[0], trail_vec[1]))
+    r_out = max(annulus_out_fwhm * fwhm, float(radii.max()) + 3.0 * fwhm)
+    half = int(np.ceil(r_out + L / 2.0 + 2.0))
+    W = 2 * half + 1
+
+    # canonical stadium centred in the window, along trail_vec
+    c = float(half)
+    p0 = np.array([c - trail_vec[0] / 2.0, c - trail_vec[1] / 2.0])
+    p1 = np.array([c + trail_vec[0] / 2.0, c + trail_vec[1] / 2.0])
+    yy, xx = np.mgrid[0:W, 0:W]
+    offs = (np.arange(subpix) + 0.5) / subpix - 0.5
+    dist_sub = np.stack([segment_distance(xx + dx, yy + dy, p0, p1)
+                         for dy in offs for dx in offs], axis=-1)
+    cover = np.stack([np.mean(dist_sub <= r, axis=-1) for r in radii])  # (n_ap,W,W)
+    areas = cover.reshape(n_ap, -1).sum(axis=1)                          # (n_ap,)
+    dist_c = segment_distance(xx, yy, p0, p1)
+    ann = (dist_c >= float(radii.max())) & (dist_c <= r_out)             # (W,W)
+
+    flux = np.full((n, n_ap), np.nan)
+    sky = np.full(n, np.nan)
+    if n == 0:
+        return flux, sky, L
+    h, w = data.shape
+    ix = np.round(np.asarray(coords[:, 0], dtype=float)).astype(int)
+    iy = np.round(np.asarray(coords[:, 1], dtype=float)).astype(int)
+    inb = ((ix - half >= 0) & (iy - half >= 0)
+           & (ix + half + 1 <= w) & (iy + half + 1 <= h))
+    if inb.any():
+        idx = np.nonzero(inb)[0]
+        wins = np.stack([data[iy[i] - half:iy[i] + half + 1,
+                              ix[i] - half:ix[i] + half + 1] for i in idx])  # (m,W,W)
+        with np.errstate(invalid="ignore"):
+            _, med, _ = sigma_clipped_stats(wins[:, ann], sigma=3.0, axis=1)
+        med = np.asarray(med, dtype=float)                                   # (m,)
+        raw = np.einsum("aij,mij->ma", cover, wins)                          # (m,n_ap)
+        flux[idx] = raw - med[:, None] * areas[None, :]
+        sky[idx] = med
+    return flux, sky, L
 
 
 def masked_annulus_background(data, x, y, r_in, r_out, sources_xy, mask_radius,

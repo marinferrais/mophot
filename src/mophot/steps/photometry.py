@@ -112,10 +112,27 @@ def _measure_one(args):
         with fits.open(sub_path, memmap=False) as hdul:
             data_sub = np.asarray(hdul[0].data, dtype=np.float32)
 
+    # a target-tracked (round) target means the mount trailed every field star
+    # by its ephemeris motion the same way - measure the comparison stars in
+    # matching capsules so the ensemble captures their full (trailed) flux.
+    # "on" forces the sidereal model (round stars), so leave the comps circular.
+    comp_trail = np.zeros(2, dtype=float)
+    if trail_mode != "on":
+        for tgt in targets:
+            if tgt.get("round", False) and tgt["trail_px"] > TRAIL_MIN_FWHM * fwhm:
+                comp_trail = np.array([tgt["x1"] - tgt["x0"],
+                                       tgt["y1"] - tgt["y0"]], dtype=float)
+                break
+
     coords, peaks, _, _ = detect.detect_sources(data)
+    comp_trail_len = 0.0
     if len(coords):
-        flux, sky = detect.measure_sources(data, coords, radii_px,
-                                           ANNULUS_OUT_FWHM, fwhm)
+        if np.hypot(*comp_trail) > 0.0:
+            flux, sky, comp_trail_len = detect.measure_sources_stadium(
+                data, coords, radii_px, comp_trail, ANNULUS_OUT_FWHM, fwhm)
+        else:
+            flux, sky = detect.measure_sources(data, coords, radii_px,
+                                               ANNULUS_OUT_FWHM, fwhm)
         world = wcs.pixel_to_world(coords[:, 0], coords[:, 1])
         radec = np.column_stack([world.ra.deg, world.dec.deg])
     else:
@@ -257,7 +274,7 @@ def _measure_one(args):
         "file": path, "xy": coords, "radec": radec, "peak": peaks,
         "flux": flux, "sky": sky, "near_target": near_target,
         "near_edge": near_edge, "radii_px": radii_px, "targets": target_rows,
-        "apcorr": apcorr,
+        "apcorr": apcorr, "comp_trail_len": comp_trail_len,
     }
 
 
@@ -403,6 +420,7 @@ def run(ctx: Context) -> dict:
         arrays[f"f{i:05d}_near_edge"] = r["near_edge"]
         arrays[f"f{i:05d}_radii"] = r["radii_px"]
         arrays[f"f{i:05d}_apcorr"] = r["apcorr"]
+        arrays[f"f{i:05d}_comp_trail"] = np.float64(r["comp_trail_len"])
     np.savez_compressed(ctx.store.prepare("phot/sources.npz"), **arrays)
 
     rows = []
