@@ -61,7 +61,7 @@ MIN_COMPS = 2
 KAPPA = 3.0                  # ZP calibrator sigma-clip
 MIN_ZP_STARS = 3
 MIN_CHAIN_FRAMES = 3         # selfcal chain: keep stars seen this often
-DRIFT_FOV_FRAC = 0.25        # field drift above this fraction of the FOV
+DRIFT_FOV_FRAC = 0.50        # field drift above this fraction of the FOV
 ANNULUS_OUT_FWHM = 8.0
 
 
