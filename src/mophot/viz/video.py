@@ -63,13 +63,15 @@ def _capsule_outline(p0, p1, r, n=24):
     ])
 
 
-def _aperture_overlay(ax, row, r, color):
-    """The target's aperture on ``ax``: circle, or the true capsule when
-    trailed — endpoints shifted onto the (possibly refined) centre exactly
-    as the photometry step shifts them before measuring."""
+def _aperture_overlay(ax, row, r, color, is_capsule):
+    """The target's aperture on ``ax``: the true capsule when the photometry
+    step measured a capsule, else a circle — endpoints shifted onto the
+    (possibly refined) centre exactly as photometry shifts them. ``is_capsule``
+    comes from the recorded ``aperture_kind``, NOT the ephemeris trail (the
+    two disagree for a round, target-tracked object)."""
     x = float(row["x_refined"] if row["refined"] else row["x"])
     y = float(row["y_refined"] if row["refined"] else row["y"])
-    if row["trail_px"] > 1.0:
+    if is_capsule:
         mid = np.array([(row["x0"] + row["x1"]) / 2.0,
                         (row["y0"] + row["y1"]) / 2.0])
         p0 = np.array([row["x0"], row["y0"]], dtype=float) + ((x, y) - mid)
@@ -83,7 +85,16 @@ def _aperture_overlay(ax, row, r, color):
     return x, y
 
 
-def _cutout_panel(ax, data, row, r, fwhm, color, title, diff=False):
+def _is_capsule(path, slug, row, ap_kind):
+    """Whether the photometry step measured a capsule for this frame×target
+    (from ``phot/targets.ecsv``); falls back to the ephemeris trail for a
+    work dir written before ``aperture_kind`` was recorded."""
+    if ap_kind is not None and (path, slug) in ap_kind:
+        return ap_kind[(path, slug)] == "capsule"
+    return bool(row["trail_px"] > 1.0)
+
+
+def _cutout_panel(ax, data, row, r, fwhm, color, title, is_capsule, diff=False):
     """Cutout around the primary target with its aperture overlaid.
     ``diff`` uses robust symmetric limits (a difference image is noise
     around zero); otherwise the usual z-scale."""
@@ -119,19 +130,21 @@ def _cutout_panel(ax, data, row, r, fwhm, color, title, diff=False):
         vmin, vmax = _ZSCALE.get_limits(finite)
     ax.imshow(cut, origin="lower", cmap="gray_r", vmin=vmin, vmax=vmax,
               extent=(x0 - 0.5, x1 - 0.5, y0 - 0.5, y1 - 0.5))
-    _aperture_overlay(ax, row, r, color)
+    _aperture_overlay(ax, row, r, color, is_capsule)
 
 
 def render_movie(out_base, frames, track, lc, comps, control_meta,
                  sanitize_header, fps=5, step=1, dpi=100,
-                 matrix=None, control=None, catalog=None):
+                 matrix=None, control=None, catalog=None, targets=None):
     """Render the movie next to ``out_base`` (extension decided by the
     writer available); returns the written path.
 
     ``matrix`` (the calib matrix.npz as a dict incl. ``files``), ``control``
-    (the primary's control curve) and ``catalog`` (calib/catalog.ecsv) are
+    (the primary's control curve), ``catalog`` (calib/catalog.ecsv) and
+    ``targets`` (phot/targets.ecsv, for the recorded ``aperture_kind``) are
     optional: without them the corresponding panels show their usual
-    "not available" text, so old callers keep working.
+    "not available" text (and the aperture shape falls back to the ephemeris
+    trail), so old callers keep working.
     """
     good = ~np.asarray(frames["rejected"])
     files = list(np.asarray(frames["file"])[good])[::step]
@@ -149,6 +162,13 @@ def render_movie(out_base, frames, track, lc, comps, control_meta,
     ap_arcsec = (np.asarray(lc["aperture_arcsec"], dtype=float)
                  if "aperture_arcsec" in lc.colnames else None)
     lc_jd_all = np.asarray(lc["epoch_jd"], dtype=float)
+
+    # the aperture kind photometry actually chose, per frame×target (a round,
+    # target-tracked object gets a circle even though the ephemeris trails)
+    ap_kind = None
+    if targets is not None and "aperture_kind" in targets.colnames:
+        ap_kind = {(str(f), str(t)): str(k) for f, t, k in zip(
+            targets["file"], targets["target"], targets["aperture_kind"])}
 
     # per-frame bookkeeping, aligned with the movie's (stepped) file list
     fwhm_f = _subset(frames, "fwhm_px", good, step, float)
@@ -243,15 +263,16 @@ def render_movie(out_base, frames, track, lc, comps, control_meta,
         rows = track[track["file"] == path]
         i_all = int(np.argmin(np.abs(lc_jd_all - jds[i])))
         r_primary = 6.0
-        primary_row = None
+        primary_row, primary_cap = None, False
         for row in rows:
             slug = str(row["target"])
             color = colors.get(slug, "lime")
             r = ap_px[i_all] if slug == primary and np.isfinite(ap_px[i_all]) \
                 else 6.0
+            is_cap = _is_capsule(path, slug, row, ap_kind)
             if slug == primary:
-                r_primary, primary_row = r, row
-            x, y = _aperture_overlay(ax_img, row, r, color)
+                r_primary, primary_row, primary_cap = r, row, is_cap
+            x, y = _aperture_overlay(ax_img, row, r, color, is_cap)
             ax_img.annotate(slug, (x, y), xytext=(4, 4),
                             textcoords="offset points", color=color,
                             fontsize=7)
@@ -283,7 +304,7 @@ def render_movie(out_base, frames, track, lc, comps, control_meta,
         # target cutouts: the frame, and the difference image when it exists
         color = colors.get(primary, "lime")
         _cutout_panel(ax_cut, data, primary_row, r_primary, fwhm_i, color,
-                      f"target — r {r_primary:.1f} px")
+                      f"target — r {r_primary:.1f} px", primary_cap)
         diff_data = None
         if file_sub is not None:
             s = str(file_sub[i])
@@ -291,7 +312,7 @@ def render_movie(out_base, frames, track, lc, comps, control_meta,
                 with fits.open(s, memmap=False) as hdul:
                     diff_data = np.asarray(hdul[0].data, dtype=float)
         _cutout_panel(ax_diff, diff_data, primary_row, r_primary, fwhm_i,
-                      color, "difference", diff=True)
+                      color, "difference", primary_cap, diff=True)
 
         for cur in cursors:
             cur.set_xdata([jds[i] - t0])
