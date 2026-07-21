@@ -113,7 +113,7 @@ def _cutout_panel(ax, data, row, r, fwhm, color, title, is_capsule, diff=False):
                 transform=ax.transAxes, fontsize=8)
         return
     h, w = data.shape
-    half = int(np.ceil(max(2.2 * r, 3.5 * fwhm, 12.0)))
+    half = int(np.ceil(max(2.2 * r, 3.5 * fwhm, 20.0)))
     x0, x1 = max(int(x) - half, 0), min(int(x) + half + 1, w)
     y0, y1 = max(int(y) - half, 0), min(int(y) + half + 1, h)
     cut = data[y0:y1, x0:x1]
