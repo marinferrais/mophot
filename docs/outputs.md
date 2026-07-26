@@ -111,7 +111,7 @@ One row per usable point:
 | `flux_rel`, `snr` | the underlying flux and its signal-to-noise |
 | `zp`, `zp_err` | the per-frame zero point applied (catalog methods) |
 | `airmass`, `fwhm`, `exptime`, `filter`, `band` | per-point context |
-| `flags`, `flag_bits` | per-point quality flags — see the [user guide](pipeline.md#errors-and-flags) for the bit values |
+| `flags`, `flag_bits` | per-point quality flags — see the [user guide](guide.md#errors-and-flags) for the bit values |
 | `aperture_fwhm` / `aperture_px` / `aperture_arcsec` | the aperture the point was measured with |
 
 Table metadata records the target, origin, observatory, method, catalog,

@@ -20,7 +20,7 @@ real nights.
 
 ## Documentation
 
-- **[docs/pipeline.md](docs/pipeline.md)** — the user guide: the steps,
+- **[docs/guide.md](docs/guide.md)** — the user guide: the steps,
   choosing a method, comets, trailed targets, star subtraction,
   troubleshooting;
 - **[docs/outputs.md](docs/outputs.md)** — every file in the work directory,

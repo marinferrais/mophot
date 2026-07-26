@@ -1,6 +1,6 @@
 # Methods
 
-How the pipeline computes what it computes. The [user guide](pipeline.md)
+How the pipeline computes what it computes. The [user guide](guide.md)
 covers how to *drive* these; [outputs.md](outputs.md) covers where the
 results land.
 
@@ -127,7 +127,7 @@ mosaic over the union footprint, with flux scaling *chained* through
 frame-to-frame overlaps (the same least-squares network as ubercal, on flux
 ratios); what bounds its quality is the per-sky-pixel *dwell* — the number
 of frames covering each sky position — with a guardrail that declines loudly
-when dwell is too low. See the [user guide](pipeline.md#star-subtraction-optional)
+when dwell is too low. See the [user guide](guide.md#star-subtraction-optional)
 for the practical knobs.
 
 ## The error model
