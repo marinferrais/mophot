@@ -38,10 +38,12 @@ pip install git+https://github.com/marinferrais/mophot.git
 
 This pulls the shared suite core (`photsuite-core`) from GitHub automatically
 and puts the `mophot` command on your PATH. To install it as an isolated tool
-available everywhere, use [uv](https://docs.astral.sh/uv/):
+available everywhere, use [uv](https://docs.astral.sh/uv/). `--no-sources`
+tells uv to ignore the repo's dev-only `[tool.uv.sources]` override and pull
+`photsuite-core` from GitHub:
 
 ```bash
-uv tool install git+https://github.com/marinferrais/mophot.git
+uv tool install --no-sources git+https://github.com/marinferrais/mophot.git
 ```
 
 Nicer asteroid-name resolution is an optional extra:
