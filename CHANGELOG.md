@@ -3,6 +3,22 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
+## 2026-08-06 — ingest robustness on non-finite frames
+
+- **Non-finite pixels no longer suppress detection.** A scatter of NaN/±inf
+  pixels (a bad flat division, dead columns) made `detect.detect_sources`
+  compute a non-finite threshold and return *zero* sources, so an otherwise
+  usable frame was hard-rejected as `too_few_stars`. Detection now neutralises
+  non-finite pixels to the background median first (via `detect._finite`),
+  matching what `frame_stats` already did; a no-op on clean frames, and it
+  protects every caller (ingest, star-subtraction, re-detection).
+- **`frames.ecsv` is written even when every frame is rejected.** The ingest
+  error tells you to consult the table's `reject_reason` column, but on an
+  all-rejected night the table was never written (the `StepError` was raised
+  before the write). Ingest now persists `frames.ecsv` before failing; the
+  step still records status `failed`, so a later re-run is never wrongly
+  skipped.
+
 ## 2026-07-21 — comparison stars follow the field trail
 
 - **Trailed comparison stars get capsule apertures.** On a target-tracked

@@ -77,6 +77,23 @@ def _field_shape(regions) -> FieldShape:
     return FieldShape(float(np.median(lengths)), pa, coh, len(lengths))
 
 
+def _finite(data):
+    """``data`` with non-finite pixels (NaN, ±inf) set to the finite median.
+
+    Detection computes its threshold from the whole array, so a handful of
+    non-finite pixels — a bad flat division, dead columns — poisons it and
+    suppresses *every* source. ``frame_stats`` already restricts to the finite
+    pixels; detection needs the same guard. A no-op (same array) on a clean
+    frame; otherwise a filled copy, so the caller's array is untouched.
+    """
+    finite = np.isfinite(data)
+    if finite.all():
+        return data
+    out = np.array(data, dtype=float)
+    out[~finite] = float(np.median(data[finite])) if finite.any() else 0.0
+    return out
+
+
 def detect_sources(data, threshold=DETECTION_THRESHOLD, opening=OPENING):
     """Detect field sources; returns ``(coords, peaks, ellipticity, shape)``.
 
@@ -84,7 +101,11 @@ def detect_sources(data, threshold=DETECTION_THRESHOLD, opening=OPENING):
     ``peaks`` the per-source maximum (ADU); ``ellipticity`` the median source
     ellipticity (1 - b/a); ``shape`` a :class:`FieldShape` (elongation length,
     coherent position angle, coherence) — the tracking/trailing diagnostic.
+
+    Non-finite pixels are neutralised first (see :func:`_finite`) so a few bad
+    pixels cannot suppress detection on an otherwise-usable frame.
     """
+    data = _finite(data)
     regions = detection.stars_detection(data, threshold=threshold, opening=opening)
     if not regions:
         return np.empty((0, 2)), np.empty(0), np.nan, _EMPTY_SHAPE

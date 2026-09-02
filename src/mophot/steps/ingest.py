@@ -254,6 +254,14 @@ def run(ctx: Context) -> dict:
 
     good = ~np.asarray(frames["rejected"])
     if not good.any():
+        # Persist the table before failing: the error tells the user to consult
+        # frames.ecsv's reject_reason, so it must exist even when nothing
+        # survives. The step still raises -> the runner records status "failed",
+        # so this write never marks ingest fresh for a later re-run.
+        frames.sort("jd_mid")
+        ctx.store.write_table(frames, "frames.ecsv", step=NAME,
+                              config_hash=config_hash(ctx.config, SECTIONS),
+                              inputs=[ctx.config.frames_pattern])
         raise StepError("every frame was rejected — see frames.ecsv reject_reason")
 
     # continuous quality weight relative to the night medians

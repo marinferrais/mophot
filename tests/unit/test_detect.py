@@ -45,6 +45,35 @@ def test_detects_the_injected_stars(frame):
     assert shape.n >= len(truth.star_xy)
 
 
+def test_detection_survives_nonfinite_pixels(frame):
+    """A scatter of NaN/±inf pixels (a bad flat division, dead columns) must
+    not suppress detection: they are neutralised to the background first, so
+    the injected stars are still recovered and the peaks stay finite. Without
+    the guard the detection threshold goes non-finite and nothing is found."""
+    data, truth = frame
+    n_clean = len(detect_sources(data)[0])
+    injected = np.vstack([truth.star_xy, truth.target_xy[0]])
+
+    dirty = data.copy()
+    rng = np.random.default_rng(7)
+    fills = [np.nan, np.inf, -np.inf]
+    placed = 0
+    while placed < 600:                              # ~2% of the frame
+        x = int(rng.integers(0, dirty.shape[1]))
+        y = int(rng.integers(0, dirty.shape[0]))
+        # keep clear of the stars: this tests robustness, not star erasure
+        if np.hypot(injected[:, 0] - x, injected[:, 1] - y).min() < 4.0:
+            continue
+        dirty[y, x] = fills[placed % 3]
+        placed += 1
+
+    coords, peaks, _, _ = detect_sources(dirty)
+    assert np.isfinite(peaks).all()
+    assert len(coords) >= n_clean - 1                 # detection not suppressed
+    for x, y in injected:
+        assert np.hypot(coords[:, 0] - x, coords[:, 1] - y).min() < 1.0
+
+
 def test_field_shape_flags_trailed_stars():
     """A field trailed along a known axis reads back as a coherent
     elongation of the right length and position angle (the tracking

@@ -135,6 +135,28 @@ def test_failed_step_recorded(toy_night, work_dir):
     assert "no files match" in manifest["steps"]["ingest"]["error"]
 
 
+def test_all_rejected_still_writes_frames_table(toy_night, work_dir):
+    """When every frame is rejected, ingest fails — but it must still write
+    frames.ecsv, because the error tells the user to read its reject_reason
+    column. An impossible min_stars rejects all five frames. The step still
+    records status 'failed', so this write never marks ingest fresh."""
+    from astropy.table import Table
+
+    assert main(["ingest", str(toy_night),
+                 "--set", "ingest.min_stars=100000"]) == 1
+
+    manifest = read_manifest(work_dir)
+    assert manifest["steps"]["ingest"]["status"] == "failed"
+    assert "every frame was rejected" in manifest["steps"]["ingest"]["error"]
+
+    frames_path = work_dir / "frames.ecsv"
+    assert frames_path.exists()
+    frames = Table.read(frames_path, format="ascii.ecsv")
+    assert len(frames) == 5
+    assert bool(frames["rejected"].all())
+    assert set(frames["reject_reason"]) == {"too_few_stars"}
+
+
 def test_unknown_method_fails_loudly(toy_night, work_dir):
     assert main(["run", str(toy_night), "--set", "calibrate.method=aij"]) == 1
     manifest = read_manifest(work_dir)
