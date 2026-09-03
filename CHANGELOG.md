@@ -3,7 +3,7 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## 2026-08-06 — ingest robustness on non-finite frames
+## v0.1.1 (2026-08-06) — ingest robustness on non-finite frames
 
 - **Non-finite pixels no longer suppress detection.** A scatter of NaN/±inf
   pixels (a bad flat division, dead columns) made `detect.detect_sources`
