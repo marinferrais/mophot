@@ -94,6 +94,20 @@ constant, so the variability index alone cannot catch it. Set the true
 level per instrument via `[observatory.<CODE>.defaults.calibrate]` in the
 registry override.
 
+**Vizier servers.** All catalog (and VSX) queries go through
+`mophot.vizier`, which falls back across mirrors when a server cannot be
+reached or is not serving Vizier (DNS failure, timeout, HTTP 5xx, outage
+404): astroquery's configured server first (`[vizier] server` in
+`~/.astropy/config/astroquery.cfg`), then `vizier.cds.unistra.fr`,
+`vizier.cfa.harvard.edu`, `vizier.iucaa.in`. Set `MOPHOT_VIZIER_SERVERS`
+(comma-separated hosts) to replace the list. Mirrors do not carry every
+catalog (CfA has no RefCat2), so an empty mirror answer is re-checked on the
+next server; only the CDS master's "no rows" is final. When no server
+answers, calibrate fails with "Vizier could not be reached (...)" naming
+each server and the reason, instead of "no reference catalog with >= 3
+stars". The list is deliberately not a night-config key: which server
+answers does not change the result, so it does not touch config hashes.
+
 `edge_margin_frac` (default 0.05) drops comps that come within that fraction
 of the (smaller) frame dimension of any edge — in **any** frame they are
 used, so field drift counts — since vignetting and flat-field residuals

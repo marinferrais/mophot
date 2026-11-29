@@ -216,13 +216,12 @@ def vsx_variables(center, radius_deg, maglimit=17.0, cache_dir=None):
                float(maglimit)]
 
     def fetch():
-        from astroquery.vizier import Vizier
+        from . import vizier       # mirror fallback; raises VizierUnreachable
 
-        viz = Vizier(columns=["Name", "RAJ2000", "DEJ2000", "max", "Type"],
-                     row_limit=1000)
-        res = viz.query_region(
-            SkyCoord(center[0] * u.deg, center[1] * u.deg),
-            radius=radius_deg * u.deg, catalog="B/vsx/vsx")
+        res = vizier.query_region(
+            "B/vsx/vsx", SkyCoord(center[0] * u.deg, center[1] * u.deg),
+            radius_deg * u.deg, ["Name", "RAJ2000", "DEJ2000", "max", "Type"],
+            row_limit=1000)
         if not len(res):
             return Table(names=("name", "ra", "dec", "mag"),
                          dtype=("U64", float, float, float))

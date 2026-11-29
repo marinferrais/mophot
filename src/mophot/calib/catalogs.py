@@ -16,7 +16,10 @@ systematic.
 Differences from phot_diff: the FITS-filter -> band mapping lives on the
 observatory registry (``Registry.band_for_filter``), and on-disk caching of
 query results is the calibrate step's job — this module
-stays a pure provider library (network only, no local files).
+stays a pure provider library (network only, no local files). Vizier server
+selection and mirror fallback live in :mod:`mophot.vizier`; an unreachable
+network raises :class:`~mophot.vizier.VizierUnreachable` instead of looking
+like an empty catalog.
 """
 
 from __future__ import annotations
@@ -27,6 +30,12 @@ from typing import Callable
 import numpy as np
 from astropy import units as u
 from astropy.table import Table, vstack
+
+from .. import vizier
+from ..logs import logger
+from ..vizier import VizierUnreachable
+
+log = logger.getChild("catalogs")
 
 
 # --- Sloan -> Cousins transforms (Lupton 2005) -------------------------------
@@ -318,16 +327,16 @@ def _query_one(spec, center, radius, band, mag_limit, max_err, row_limit, color_
     No min/max-star cut — the caller decides which catalog to keep. ``solar``
     keeps only ~solar-colour stars (``+/- solcol``; see :func:`_solar_mask`)."""
     try:
-        from astroquery.vizier import Vizier
-
         # g & r are already in every spec's default columns, so the colour bands
         # need no extra request. "+_r" makes Vizier sort by distance from the
         # cone centre: if row_limit truncates a dense (galactic-plane) cone,
         # coverage shrinks to a smaller *symmetric* cone instead of whatever
         # slab Vizier's native row order produces (a dec-zone slice missed a
         # third of the 15624 Lamberton field entirely).
-        viz = Vizier(columns=["+_r"] + spec.columns, row_limit=row_limit)
-        res = viz.query_region(center, radius=radius, catalog=spec.vizier_id)
+        # Server/mirror fallback lives in mophot.vizier; an unreachable
+        # network raises VizierUnreachable (handled below), never "no stars".
+        res = vizier.query_region(spec.vizier_id, center, radius,
+                                  ["+_r"] + spec.columns, row_limit)
         if not len(res):
             return None
         t = res[0]
@@ -364,7 +373,12 @@ def _query_one(spec, center, radius, band, mag_limit, max_err, row_limit, color_
         if truncated:                         # the caller can warn loudly
             out.meta["truncated"] = True
         return out
-    except Exception:
+    except VizierUnreachable:
+        raise                                 # "could not ask" != "no stars"
+    except Exception as exc:                  # malformed answer, missing column...
+        msg = str(exc).splitlines()[0][:160] if str(exc) else ""
+        log.warning("catalog %s query failed (%s: %s); skipping it",
+                    spec.name, type(exc).__name__, msg)
         return None
 
 
@@ -388,10 +402,15 @@ def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
     Returns an astropy ``Table`` (``ra, dec, mag, mag_err, [color]``) with
     ``meta['catalog']`` / ``meta['band']``, or ``None``. ``color_bands`` (e.g.
     ``("g", "r")``) adds a ``color`` column for the optional zero-point colour term.
+
+    Raises :class:`~mophot.vizier.VizierUnreachable` when no catalog could be
+    used because Vizier could not be reached (rather than returning ``None``,
+    which means the field genuinely has too few usable stars).
     """
     hierarchy = hierarchy or DEFAULT_HIERARCHY
     dec = float(center.dec.deg)
     cache = {}
+    unreachable = []                 # VizierUnreachable per catalog that failed
 
     def fetch(key):
         if key not in cache:
@@ -399,9 +418,14 @@ def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
             if spec is None or not (spec.dec_range[0] <= dec <= spec.dec_range[1]):
                 cache[key] = (None, None)
             else:
-                cache[key] = (spec, _query_one(spec, center, radius, band,
-                                               mag_limit, max_err, row_limit,
-                                               color_bands, solar, solcol))
+                try:
+                    out = _query_one(spec, center, radius, band, mag_limit,
+                                     max_err, row_limit, color_bands, solar,
+                                     solcol)
+                except VizierUnreachable as exc:
+                    unreachable.append(exc)
+                    out = None
+                cache[key] = (spec, out)
         return cache[key]
 
     def finalize(out):
@@ -425,6 +449,11 @@ def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
         if (band in spec.native_bands and len(out) >= min_direct_stars
                 and (direct is None or len(out) > len(direct))):
             direct = out
+    if unreachable:
+        if dense is None:            # nothing answered: say so, not "no stars"
+            raise unreachable[0]
+        log.warning("catalog choice made without %s: Vizier unreachable for "
+                    "it", ", ".join(e.catalog for e in unreachable))
     # keep the direct band unless a transformed catalog is >= density_factor x
     # denser (its sqrt(N) precision then outweighs the transform penalty)
     if direct is not None and (dense is None

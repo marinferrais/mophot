@@ -31,6 +31,7 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import Table
 
+from .. import vizier
 from ..calib import catalogs as cat_mod
 from ..calib.ensemble import (assemble_matrix, cull_blends, fill_gaps,
                               frame_fraction, match_frames_to_master)
@@ -40,6 +41,7 @@ from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
 from ..config import config_hash
 from ..logs import logger
 from ..noise import NoiseParams, ccd_relative_variance, comparison_variability_index
+from ..vizier import VizierUnreachable
 from .base import Context, StepError
 from .photometry import ladder_px, reference_aperture
 
@@ -164,17 +166,25 @@ def _fetch_catalog(ctx, per_frame, band):
 
     sky_centers = SkyCoord(centers[:, 0] * u.deg, centers[:, 1] * u.deg)
     span = sky_centers[0].separation(sky_centers).max()
-    if span > radius:                      # drifting: cones along the track
-        cones = cat_mod.track_centers(sky_centers, radius)
-        out = cat_mod.query_catalog_track(
-            cones, radius, band, hierarchy=hierarchy,
-            color_bands=color_bands, solar=cfg.solar_colors)
-    else:
-        center = SkyCoord(float(np.median(centers[:, 0])) * u.deg,
-                          float(np.median(centers[:, 1])) * u.deg)
-        out = cat_mod.query_catalog(
-            center, radius, band, hierarchy=hierarchy,
-            color_bands=color_bands, solar=cfg.solar_colors)
+    try:
+        if span > radius:                  # drifting: cones along the track
+            cones = cat_mod.track_centers(sky_centers, radius)
+            out = cat_mod.query_catalog_track(
+                cones, radius, band, hierarchy=hierarchy,
+                color_bands=color_bands, solar=cfg.solar_colors)
+        else:
+            center = SkyCoord(float(np.median(centers[:, 0])) * u.deg,
+                              float(np.median(centers[:, 1])) * u.deg)
+            out = cat_mod.query_catalog(
+                center, radius, band, hierarchy=hierarchy,
+                color_bands=color_bands, solar=cfg.solar_colors)
+    except VizierUnreachable as exc:
+        tried = "; ".join(f"{s}: {e}" for s, e in exc.errors.items())
+        raise StepError(
+            f"reference catalog unavailable: Vizier could not be reached "
+            f"({tried}). This is a network problem, not a lack of stars - "
+            f"check connectivity/DNS, or list a reachable server first in "
+            f"${vizier.ENV_VAR} (comma-separated)") from exc
     if out is not None:
         if out.meta.get("truncated"):
             log.warning(
