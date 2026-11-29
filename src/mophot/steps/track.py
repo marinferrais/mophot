@@ -20,8 +20,10 @@ from astropy.wcs import WCS
 from ..config import TargetConfig, config_hash, target_slug
 from ..ephemeris import (query_ephemeris, refine_centroid, skybot_movers,
                          vsx_variables)
+from .. import vizier
 from ..logs import logger
 from ..phot.apertures import trail_endpoints
+from ..vizier import VizierUnreachable
 from .base import Context, StepError
 from .ingest import sanitize_wcs_header
 
@@ -154,8 +156,14 @@ def _discover_bonus_targets(ctx, frames, jds, observatory, existing):
             taken.add(slug)
             log.info("bonus target %s (skybot, V=%.1f)", slug, row["mag"])
     if cfg.vsx:
-        variables = vsx_variables(center, radius_deg,
-                                  maglimit=cfg.vsx_maglimit, cache_dir=cache)
+        try:
+            variables = vsx_variables(center, radius_deg,
+                                      maglimit=cfg.vsx_maglimit, cache_dir=cache)
+        except VizierUnreachable as exc:
+            raise StepError(
+                f"[track] vsx = true but {exc} - check network/DNS, list a "
+                f"reachable server in ${vizier.ENV_VAR}, or set vsx = false"
+            ) from exc
         log.info("vsx: %d known variable(s) in the field (max <= %.1f)",
                  len(variables), cfg.vsx_maglimit)
         for row in variables:

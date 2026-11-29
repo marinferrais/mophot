@@ -3,6 +3,28 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
+## Unreleased — Vizier mirror fallback, honest network errors
+
+- **An unreachable Vizier is no longer reported as "no stars".**
+  `catalogs._query_one` swallowed every exception and returned `None`, so a
+  DNS failure read as `no reference catalog with >= 3 stars in band 'R'`
+  (2P, TRAPPIST-South 2026-11-05/12, during a CDS Vizier outage). Network
+  failures now raise `mophot.vizier.VizierUnreachable`; `query_catalog`
+  re-raises it when no catalog could be used, and calibrate turns it into a
+  `StepError` naming every server tried and why it failed. Other query
+  failures (malformed answer, missing column) are logged as warnings
+  instead of silently skipped.
+- **Automatic mirror fallback.** New `mophot.vizier.query_region` tries
+  astroquery's configured server, then `vizier.cds.unistra.fr`,
+  `vizier.cfa.harvard.edu`, `vizier.iucaa.in` (override with
+  `MOPHOT_VIZIER_SERVERS`). DNS/connect/timeout errors, HTTP 5xx and
+  outage-page 404/408/429 move on to the next server; a failed server is
+  skipped for 10 min. An empty answer from a mirror is re-checked on the
+  next server (CfA lacks ATLAS RefCat2); only the CDS master's empty answer
+  is final. The VSX lookup in `track` uses the same path and fails with a
+  clear `StepError` when Vizier is unreachable. No config key, so config
+  hashes and finished runs are unaffected.
+
 ## v0.1.1 (2026-08-06) — ingest robustness on non-finite frames
 
 - **Non-finite pixels no longer suppress detection.** A scatter of NaN/±inf
