@@ -89,16 +89,18 @@ def test_tonry_ps1_transforms():
 
 
 def test_gaia_synth_extractor():
+    # Gaia *_flag = 1: G and BP-RP inside the validated standardisation range;
+    # 0: extrapolated (Montegriffo et al. 2023, Sect. 6.2) -> dropped
     t = Table({
         "Rmag": [15.0, 16.0, 17.0],
         "FR": [100.0, 50.0, 20.0],
         "e_FR": [1.0, 0.5, 0.2],
-        "RFlag": [0, 1, 0],                      # star 1 flagged -> dropped
+        "RFlag": [1, 0, 1],                      # star 1 extrapolated -> dropped
     })
     mag, err = cat._gaia_synth_band(t, "R")
     assert mag[0] == 15.0
     assert err[0] == pytest.approx(1.0857 * 1.0 / 100.0)
-    assert np.isnan(err[1])                       # flagged
+    assert np.isnan(err[1])                       # not validated
     assert np.isfinite(err[2])
     assert cat._gaia_synth_band(t, "g") is None   # column absent
     assert cat._gaia_synth_band(t, "K") is None   # unsupported band
