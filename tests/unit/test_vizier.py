@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import requests
+import astropy.units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import Table
 
@@ -16,7 +17,7 @@ from mophot.calib import catalogs as cat
 from mophot.steps import calibrate as calibrate_step
 from mophot.steps.base import StepError
 
-PRIMARY, CFA, IUCAA = vizier.MIRRORS
+PRIMARY, IDIA, CFA, NAOJ, CHINA = vizier.MIRRORS
 CENTER = SkyCoord(350.74, 13.39, unit="deg")
 
 
@@ -102,12 +103,20 @@ def test_server_list_puts_astroquery_server_first_and_dedups(monkeypatch):
     import astroquery.vizier
 
     monkeypatch.setattr(astroquery.vizier.conf, "server", CFA)
-    assert vizier.servers() == [CFA, PRIMARY, IUCAA]
+    assert vizier.servers() == [CFA, PRIMARY, IDIA, NAOJ, CHINA]
+
+
+def test_default_mirrors_follow_the_cds_list():
+    """The CDS master first, then the mirrors https://vizier.cds.unistra.fr/
+    lists (2026-12-02); IUCAA is no longer one of them."""
+    assert vizier.MIRRORS[0] == vizier.CANONICAL
+    assert set(vizier.MIRRORS[1:]) == {"vizier.idia.ac.za", "vizier.cfa.harvard.edu",
+                                       "vizier.nao.ac.jp", "vizier.china-vo.org"}
 
 
 def test_env_var_overrides_server_list(monkeypatch):
-    monkeypatch.setenv(vizier.ENV_VAR, f" https://{IUCAA}/ , {CFA},{IUCAA}")
-    assert vizier.servers() == [IUCAA, CFA]
+    monkeypatch.setenv(vizier.ENV_VAR, f" https://{NAOJ}/ , {CFA},{NAOJ}")
+    assert vizier.servers() == [NAOJ, CFA]
 
 
 def test_network_error_classification():
@@ -137,9 +146,9 @@ def test_dns_failure_falls_back_to_next_mirror(mlog):
     _FakeVizier.behaviour = {PRIMARY: "dns"}
     res = _query()
     assert len(res) == 1
-    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, CFA]
+    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, IDIA]
     assert "DNS lookup failed" in mlog.text
-    assert f"served by mirror {CFA}" in mlog.text
+    assert f"served by mirror {IDIA}" in mlog.text
 
 
 def test_outage_page_404_falls_back_to_mirror():
@@ -147,7 +156,7 @@ def test_outage_page_404_falls_back_to_mirror():
     'Page unavailable' for every query."""
     _FakeVizier.behaviour = {PRIMARY: "http404"}
     assert len(_query()) == 1
-    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, CFA]
+    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, IDIA]
     assert "HTTP 404" in vizier._dead[PRIMARY][1]
 
 
@@ -155,7 +164,7 @@ def test_failed_server_is_skipped_on_later_queries():
     _FakeVizier.behaviour = {PRIMARY: "timeout"}
     _query()
     _query("I/360/syntphot")
-    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, CFA, CFA]
+    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, IDIA, IDIA]
 
 
 def test_failed_server_is_retried_after_ttl(monkeypatch):
@@ -164,7 +173,7 @@ def test_failed_server_is_retried_after_ttl(monkeypatch):
     monkeypatch.setattr(vizier, "DEAD_TTL_S", -1.0)   # every failure expired
     _FakeVizier.behaviour = {}
     _query()
-    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, CFA, PRIMARY]
+    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, IDIA, PRIMARY]
 
 
 def test_empty_primary_answer_is_trusted():
@@ -174,11 +183,11 @@ def test_empty_primary_answer_is_trusted():
 
 
 def test_empty_mirror_answer_is_double_checked():
-    """The CfA mirror carries no RefCat2: with the primary down, an empty CfA
-    answer must not end the search."""
-    _FakeVizier.behaviour = {PRIMARY: "dns", CFA: "empty"}
+    """The CfA mirror carries no RefCat2: with the primary (and IDIA) down,
+    an empty CfA answer must not end the search."""
+    _FakeVizier.behaviour = {PRIMARY: "dns", IDIA: "timeout", CFA: "empty"}
     assert len(_query()) == 1
-    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, CFA, IUCAA]
+    assert [s for s, _ in _FakeVizier.calls] == [PRIMARY, IDIA, CFA, NAOJ]
 
 
 def test_empty_answer_from_a_mirror_configured_first_is_double_checked(monkeypatch):
@@ -192,16 +201,35 @@ def test_empty_answer_from_a_mirror_configured_first_is_double_checked(monkeypat
     assert [s for s, _ in _FakeVizier.calls] == [CFA, PRIMARY]
 
 
-def test_all_mirrors_empty_returns_empty_not_unreachable():
-    _FakeVizier.behaviour = {PRIMARY: "dns", CFA: "empty", IUCAA: "empty"}
-    assert len(_query()) == 0
+def test_every_server_empty_returns_empty_not_unreachable():
+    _FakeVizier.behaviour = {PRIMARY: "http404", IDIA: "empty", CFA: "empty",
+                             NAOJ: "empty", CHINA: "empty"}
+    with pytest.raises(vizier.VizierUnreachable):      # the master did not answer
+        _query()
+    vizier.reset()
+    _FakeVizier.behaviour = {s: "empty" for s in vizier.MIRRORS}
+    assert len(_query()) == 0                           # the master said so
+
+
+def test_all_mirrors_empty_and_master_down_is_unreachable_not_starless():
+    """2026-12-02 (2P TS 2026-11-29): CDS answered 404, the other servers
+    timed out, and CfA - which does not carry RefCat2 - answered 'no rows'.
+    That used to read as 'RefCat2 has no stars here', silently changing the
+    catalog choice."""
+    _FakeVizier.behaviour = {PRIMARY: "http404", IDIA: "timeout", CFA: "empty",
+                             NAOJ: "timeout", CHINA: "dns"}
+    with pytest.raises(vizier.VizierUnreachable) as err:
+        _query()
+    assert set(err.value.errors) == set(vizier.MIRRORS)
+    assert "no rows" in err.value.errors[CFA]
 
 
 def test_all_unreachable_raises_with_every_server():
-    _FakeVizier.behaviour = {PRIMARY: "dns", CFA: "http500", IUCAA: "timeout"}
+    _FakeVizier.behaviour = {PRIMARY: "dns", IDIA: "timeout", CFA: "http500",
+                             NAOJ: "timeout", CHINA: "dns"}
     with pytest.raises(vizier.VizierUnreachable) as err:
         _query()
-    assert set(err.value.errors) == {PRIMARY, CFA, IUCAA}
+    assert set(err.value.errors) == set(vizier.MIRRORS)
     # a second query fails fast, without touching the network again
     n = len(_FakeVizier.calls)
     with pytest.raises(vizier.VizierUnreachable):
@@ -269,6 +297,30 @@ def test_query_catalog_uses_reachable_catalog_and_warns(monkeypatch, mlog):
     out = cat.query_catalog(CENTER, 0.3, "R")
     assert out is not None and out.meta["catalog"] == "GaiaDR3-synth"
     assert "made without J/ApJ/867/105/refcat2" in mlog.text
+    assert out.meta["unreachable"] == ["ATLAS-RefCat2"]   # a stop-gap choice
+
+
+def test_query_catalog_choice_with_everything_reachable_is_not_marked():
+    out = cat.query_catalog(CENTER, 0.3, "R")
+    assert out is not None and "unreachable" not in out.meta
+
+
+def test_track_choice_remembers_catalogs_unreachable_while_probing(monkeypatch):
+    """The track probes choose the catalog; if one was unreachable then, the
+    merged table says so even though the per-cone queries succeeded."""
+    def fake(c, radius, band, hierarchy=None, **kw):
+        t = Table({"ra": [float(c.ra.deg)], "dec": [float(c.dec.deg)],
+                   "mag": [15.0], "mag_err": [0.01]})
+        t.meta.update(catalog="APASS9", band=band)
+        if hierarchy is None:                     # a probe, not a per-cone query
+            t.meta["unreachable"] = ["ATLAS-RefCat2"]
+        return t
+
+    monkeypatch.setattr(cat, "query_catalog", fake)
+    centers = SkyCoord([350.0, 350.4, 350.8], [13.0, 13.0, 13.0], unit="deg")
+    out = cat.query_catalog_track(centers, 0.3 * u.deg, "R")
+    assert out.meta["catalog"] == "APASS9"
+    assert out.meta["unreachable"] == ["ATLAS-RefCat2"]
 
 
 def test_calibrate_reports_network_problem_not_missing_stars(tmp_path, monkeypatch):
@@ -289,3 +341,32 @@ def test_calibrate_reports_network_problem_not_missing_stars(tmp_path, monkeypat
     assert "DNS lookup failed" in msg
     assert vizier.ENV_VAR in msg
     assert not (tmp_path / "calib/cache").exists()      # nothing cached
+
+
+def _calib_ctx(tmp_path):
+    return SimpleNamespace(
+        config=SimpleNamespace(calibrate=SimpleNamespace(
+            catalog="", color_term=False, solar_colors=False)),
+        store=SimpleNamespace(path=lambda rel: tmp_path / rel))
+
+
+@pytest.mark.parametrize("missed", [None, ["ATLAS-RefCat2"]])
+def test_calibrate_caches_only_a_choice_made_with_every_catalog(
+        tmp_path, monkeypatch, mlog, missed):
+    """A catalog chosen while another was unreachable is used but not cached,
+    so a re-run once Vizier is back can choose again (2P TS 2026-11-29 kept a
+    4-star stop-gap catalog in calib/cache)."""
+    t = Table({"ra": [350.7], "dec": [13.4], "mag": [15.0], "mag_err": [0.01]})
+    t.meta.update(catalog="APASS9", band="R")
+    if missed:
+        t.meta["unreachable"] = missed
+    monkeypatch.setattr(calibrate_step.cat_mod, "query_catalog", lambda *a, **k: t)
+    per_frame = [{"radec": np.array([[350.7, 13.4], [350.8, 13.3]])}]
+    out = calibrate_step._fetch_catalog(_calib_ctx(tmp_path), per_frame, "R")
+    assert out is t
+    cached = list((tmp_path / "calib/cache").glob("catalog_*.ecsv"))
+    if missed:
+        assert cached == []
+        assert "chosen without ATLAS-RefCat2" in mlog.text
+    else:
+        assert len(cached) == 1

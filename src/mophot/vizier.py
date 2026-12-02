@@ -14,7 +14,8 @@ Server list, first match wins:
 1. ``MOPHOT_VIZIER_SERVERS`` (comma-separated host names), if set;
 2. otherwise astroquery's configured server (``[vizier] server`` in
    ``~/.astropy/config/astroquery.cfg``, default ``vizier.cds.unistra.fr``)
-   followed by the built-in :data:`MIRRORS`.
+   followed by the built-in :data:`MIRRORS` - the CDS master and the mirrors
+   CDS itself lists at https://vizier.cds.unistra.fr/ (checked 2026-12-02).
 
 The list lives outside the night config on purpose: which server answers
 does not change the science, so it must not change a step's config hash
@@ -23,10 +24,14 @@ does not change the science, so it must not change a step's config hash
 An unreachable network is reported as :class:`VizierUnreachable`, never as
 an empty result, so callers can tell "no stars in this field" from "could
 not ask". An answer with *no rows* is trusted only from the CDS master
-(:data:`CANONICAL`), which carries every catalog; an empty answer from a
-mirror is double-checked on the remaining servers, because mirrors do not
-carry every catalog (vizier.cfa.harvard.edu has no ATLAS RefCat2, for
-instance) - this holds even when a mirror is configured first.
+(:data:`CANONICAL`), which carries every catalog, or when every server on
+the list answered and all were empty. An empty answer from a mirror is
+double-checked on the remaining servers, because mirrors do not carry every
+catalog (vizier.cfa.harvard.edu has no ATLAS RefCat2, for instance) - this
+holds even when a mirror is configured first; and when the only answers are
+empty ones from mirrors while other servers could not be reached, the query
+is reported unreachable (2026-12-02: with CDS down and IUCAA timing out,
+CfA's "no rows" for RefCat2 and APASS9 read as "no stars in this field").
 """
 
 from __future__ import annotations
@@ -38,8 +43,13 @@ from .logs import logger
 
 log = logger.getChild("vizier")
 
-# public Vizier mirrors, tried after the configured primary server
-MIRRORS = ("vizier.cds.unistra.fr", "vizier.cfa.harvard.edu", "vizier.iucaa.in")
+# the CDS master, then the mirrors CDS lists (https://vizier.cds.unistra.fr/,
+# 2026-12-02), tried after the configured primary server. IDIA comes first:
+# it served APASS9 during the 2026-11/12 CDS outage, while CfA lacks ATLAS
+# RefCat2 and APASS9. vizier.iucaa.in, an earlier entry here, is not listed
+# by CDS (add it via MOPHOT_VIZIER_SERVERS).
+MIRRORS = ("vizier.cds.unistra.fr", "vizier.idia.ac.za", "vizier.cfa.harvard.edu",
+           "vizier.nao.ac.jp", "vizier.china-vo.org")
 CANONICAL = "vizier.cds.unistra.fr"     # the master: its empty answer is final
 ENV_VAR = "MOPHOT_VIZIER_SERVERS"
 DEAD_TTL_S = 600.0
@@ -173,6 +183,9 @@ def query_region(catalog: str, center, radius, columns, row_limit: int):
             _noted.add((catalog, srv))
             log.info("Vizier mirror %s returned no rows for %s (not every "
                      "mirror carries every catalog)", srv, catalog)
-    if answered:
+    if answered and not errors:   # everyone answered, all empty: no rows here
         return empty
+    if answered:                  # only mirrors answered (empty), others down
+        errors.update({s: "no rows (a mirror may not carry this catalog)"
+                       for s in answered})
     raise VizierUnreachable(catalog, errors)

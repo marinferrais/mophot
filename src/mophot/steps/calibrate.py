@@ -191,6 +191,15 @@ def _fetch_catalog(ctx, per_frame, band):
                 "catalog cone hit the Vizier row limit: coverage shrinks to "
                 "the nearest rows (distance-sorted) - a very dense field; "
                 "consider a brighter mag_limit or a smaller field")
+        missed = out.meta.get("unreachable")
+        if missed:
+            # a stop-gap choice: keep it out of the cache, so re-running
+            # calibrate once Vizier is back chooses among all catalogs again
+            log.warning(
+                "catalog %s chosen without %s (Vizier unreachable for it): not "
+                "cached - re-run calibrate once Vizier answers to choose among "
+                "all catalogs", out.meta.get("catalog", "?"), ", ".join(missed))
+            return out
         cache.parent.mkdir(parents=True, exist_ok=True)
         out.write(cache, format="ascii.ecsv", overwrite=True)
     return out
