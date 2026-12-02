@@ -310,7 +310,9 @@ def _tracking_regime(frames, track, cfg):
                 continue
             pae = np.degrees(np.arctan2(float(r["y1"]) - float(r["y0"]),
                                         float(r["x1"]) - float(r["x0"]))) % 180
-            star.append(s[0]); coh.append(s[2]); nstars.append(s[3])
+            star.append(s[0])
+            coh.append(s[2])
+            nstars.append(s[3])
             dpa.append(abs((s[1] - pae + 90) % 180 - 90))
             leph.append(float(r["trail_px"]))
         if not star:
