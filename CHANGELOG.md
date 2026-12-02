@@ -24,6 +24,25 @@ pipeline as it is. Releases get a version heading when one is cut.
   is final. The VSX lookup in `track` uses the same path and fails with a
   clear `StepError` when Vizier is unreachable. No config key, so config
   hashes and finished runs are unaffected.
+- **Mirror list follows CDS.** The built-in list is now the CDS master
+  followed by the mirrors CDS lists on https://vizier.cds.unistra.fr/:
+  `vizier.idia.ac.za`, `vizier.cfa.harvard.edu`, `vizier.nao.ac.jp`,
+  `vizier.china-vo.org`. `vizier.iucaa.in`, not listed by CDS, is dropped
+  (add it back via `MOPHOT_VIZIER_SERVERS`). IDIA comes first: it served
+  APASS9 during the 2026-11/12 CDS outage, when the old list offered only
+  CfA and IUCAA.
+- **An empty mirror answer no longer passes for "no stars" while other
+  servers are down.** On 2026-12-02 (2P TS 2026-11-29) CDS answered 404,
+  IUCAA timed out and CfA, which carries neither RefCat2 nor APASS9, said
+  "no rows": both catalogs were dropped as starless and a 4-star Gaia-synth
+  table was chosen and cached. "No rows" is now trusted only from the CDS
+  master or when every server answered; otherwise the catalog is reported
+  unreachable.
+- **A catalog chosen while another was unreachable is not cached.**
+  `query_catalog` / `query_catalog_track` record the catalogs left out in
+  `meta['unreachable']`; calibrate warns and skips `calib/cache` for such a
+  stop-gap choice, so a re-run once Vizier is back chooses among all
+  catalogs again.
 
 ## v0.1.1 (2026-08-06) — ingest robustness on non-finite frames
 

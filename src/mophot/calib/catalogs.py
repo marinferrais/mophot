@@ -405,12 +405,16 @@ def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
 
     Raises :class:`~mophot.vizier.VizierUnreachable` when no catalog could be
     used because Vizier could not be reached (rather than returning ``None``,
-    which means the field genuinely has too few usable stars).
+    which means the field genuinely has too few usable stars). When some
+    catalogs were unreachable but another could be used, the returned table's
+    ``meta['unreachable']`` lists the names of those left out: the choice
+    might differ once they answer again.
     """
     hierarchy = hierarchy or DEFAULT_HIERARCHY
     dec = float(center.dec.deg)
     cache = {}
     unreachable = []                 # VizierUnreachable per catalog that failed
+    missed = []                      # ... and that catalog's display name
 
     def fetch(key):
         if key not in cache:
@@ -424,6 +428,7 @@ def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
                                      solcol)
                 except VizierUnreachable as exc:
                     unreachable.append(exc)
+                    missed.append(spec.name)
                     out = None
                 cache[key] = (spec, out)
         return cache[key]
@@ -458,8 +463,15 @@ def query_catalog(center, radius, band, hierarchy=None, mag_limit=20.0,
     # denser (its sqrt(N) precision then outweighs the transform penalty)
     if direct is not None and (dense is None
                                or len(dense) < density_factor * len(direct)):
-        return finalize(direct)
-    return finalize(dense) if dense is not None else None
+        chosen = direct
+    elif dense is not None:
+        chosen = dense
+    else:
+        return None
+    out = finalize(chosen)
+    if missed:
+        out.meta["unreachable"] = list(missed)
+    return out
 
 
 def _catalog_color(spec, t, color_bands):
@@ -526,6 +538,7 @@ def query_catalog_track(centers, radius, band, hierarchy=None, mag_limit=20.0,
     else:                                            # uneven/transformed -> densest catalog
         dense = probe(n // 2, 10 ** 9)               # direct-band preference disabled
         key = _NAME_TO_KEY.get(dense.meta.get("catalog")) if dense is not None else None
+        picks.append(dense)
     chosen = [key] if key else hierarchy
     tables = []
     for c in centers:
@@ -545,4 +558,9 @@ def query_catalog_track(centers, radius, band, hierarchy=None, mag_limit=20.0,
     merged = merged[np.sort(idx)]
     merged.meta["catalog"] = tables[0].meta.get("catalog", "")
     merged.meta["band"] = band
+    merged.meta.pop("unreachable", None)
+    missed = sorted({name for t in [*picks, *tables] if t is not None
+                     for name in t.meta.get("unreachable", [])})
+    if missed:                         # the choice was made without them
+        merged.meta["unreachable"] = missed
     return merged
