@@ -11,6 +11,21 @@ sys.path.insert(0, str(Path(__file__).parent / "synthetic"))
 from scene import make_night, write_positions_file  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_tap_network(monkeypatch):
+    """Tests never reach the Gaia archives: a TAP job fails like an
+    unreachable service unless a test installs its own fake (test_tap)."""
+    from mophot import tap
+
+    def offline(url, adql, timeout):
+        raise ConnectionError("TAP network disabled in tests")
+
+    monkeypatch.setattr(tap, "_run_job", offline)
+    tap.reset()
+    yield
+    tap.reset()
+
+
 def write_night_config(path, data_dir, extra=""):
     """A night.toml for a scene in ``data_dir`` (file-provider primary target)."""
     path.write_text(

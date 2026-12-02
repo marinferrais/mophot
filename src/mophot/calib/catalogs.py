@@ -5,7 +5,10 @@ DR3 synthetic photometry -> ATLAS RefCat2 -> APASS9 -> ...) is queried via
 Vizier; the first catalog that yields enough usable stars in the requested
 band wins. Gaia DR3 synthetic photometry (Montegriffo et al. 2023, Vizier
 I/360/syntphot) gives Johnson-Cousins *and* SDSS bands directly (all-sky,
-G<~17.6), so for most filters no band transformation is needed; Sloan
+G<~17.6), so for most filters no band transformation is needed; when no
+Vizier server answers it is read from the Gaia archives over TAP (ESA, then
+AIP; :mod:`mophot.tap`). Gaia DR4's synthetic photometry (``gaia4_synth``,
+opt-in) is served by the ESA archive only. Sloan
 catalogs are transformed to Cousins with the Lupton (2005) relations when a
 direct band is unavailable, and Pan-STARRS1 with the Tonry et al. (2012)
 relations (the transform PhotometryPipeline uses). Optional ``solar``-colour
@@ -31,7 +34,7 @@ import numpy as np
 from astropy import units as u
 from astropy.table import Table, vstack
 
-from .. import vizier
+from .. import tap, vizier
 from ..logs import logger
 from ..vizier import VizierUnreachable
 
@@ -213,7 +216,7 @@ def _sloan_catalog_band(colmap):
 @dataclass
 class CatalogSpec:
     name: str
-    vizier_id: str
+    vizier_id: str             # "" when the catalog is not on Vizier
     ra_col: str
     de_col: str
     extract: Callable          # (table, band) -> (mag, err) or None
@@ -221,19 +224,72 @@ class CatalogSpec:
     dec_range: tuple = (-90.0, 90.0)
     quality: Callable = None   # (table) -> bool mask of clean rows, or None
     native_bands: tuple = ()   # bands provided DIRECTLY (no colour transform)
+    # TAP services (base URLs, in order) holding the catalog, tried when
+    # Vizier is unreachable or does not carry it, and the query builder
+    # (center, radius_deg, row_limit) -> ADQL whose rows, renamed through
+    # ``tap_columns`` (archive name -> Vizier name), match ``columns``
+    tap_services: tuple = ()
+    tap_query: Callable = None
+    tap_columns: dict = None
+
+
+# Gaia synthetic photometry (GSPC) in the Gaia archives: archive column stem
+# per Vizier I/360 band name. Positions come from gaia_source (join on
+# source_id): J2016.0 for DR3, J2017.5 for DR4 - no proper-motion propagation,
+# like Vizier's RA_ICRS/DE_ICRS.
+_GSPC_BANDS = {"B": "b_jkc", "V": "v_jkc", "R": "r_jkc", "I": "i_jkc",
+               "g": "g_sdss", "r": "r_sdss", "i": "i_sdss", "z": "z_sdss"}
+_GSPC_COLUMNS = {"ra": "RA_ICRS", "dec": "DE_ICRS"}
+for _b, _stem in _GSPC_BANDS.items():
+    _GSPC_COLUMNS.update({f"{_stem}_mag": f"{_b}mag", f"{_stem}_flux": f"F{_b}",
+                          f"{_stem}_flux_error": f"e_F{_b}",
+                          f"{_stem}_flag": f"{_b}Flag"})
+_GAIA_SYNTH_COLUMNS = list(_GSPC_COLUMNS.values())
+
+
+def _gspc_query(release):
+    """ADQL builder for a cone of ``<release>.synthetic_photometry_gspc``
+    (``gaiadr3``, ``gaiadr4``), nearest rows first (so a row limit trims the
+    cone symmetrically, like Vizier's ``+_r``)."""
+    cols = ", ".join(["g.ra", "g.dec"] + [f"s.{c}" for c in _GSPC_COLUMNS
+                                          if c not in ("ra", "dec")])
+
+    def build(center, radius_deg, row_limit):
+        ra, dec = float(center.ra.deg), float(center.dec.deg)
+        top = f"TOP {int(row_limit)} " if row_limit and row_limit > 0 else ""
+        here = f"POINT('ICRS', {ra:.7f}, {dec:.7f})"
+        return (f"SELECT {top}{cols}, "
+                f"DISTANCE(POINT('ICRS', g.ra, g.dec), {here}) AS dist "
+                f"FROM {release}.synthetic_photometry_gspc AS s "
+                f"JOIN {release}.gaia_source AS g ON g.source_id = s.source_id "
+                f"WHERE 1 = CONTAINS(POINT('ICRS', g.ra, g.dec), "
+                f"CIRCLE('ICRS', {ra:.7f}, {dec:.7f}, {float(radius_deg):.7f})) "
+                f"ORDER BY dist")
+    return build
 
 
 CATALOGS = {
     "gaia_synth": CatalogSpec(
         name="GaiaDR3-synth", vizier_id="I/360/syntphot",
         ra_col="RA_ICRS", de_col="DE_ICRS", extract=_gaia_synth_band,
-        columns=["RA_ICRS", "DE_ICRS",
-                 "Bmag", "FB", "e_FB", "BFlag", "Vmag", "FV", "e_FV", "VFlag",
-                 "Rmag", "FR", "e_FR", "RFlag", "Imag", "FI", "e_FI", "IFlag",
-                 "gmag", "Fg", "e_Fg", "gFlag", "rmag", "Fr", "e_Fr", "rFlag",
-                 "imag", "Fi", "e_Fi", "iFlag", "zmag", "Fz", "e_Fz", "zFlag"],
+        columns=_GAIA_SYNTH_COLUMNS,
         # synthetic photometry: every supported band is a direct measurement
         native_bands=("B", "V", "R", "I", "g", "r", "i", "z"),
+        # the same table in the Gaia archives, when no Vizier server answers
+        tap_services=(tap.ESA, tap.AIP), tap_query=_gspc_query("gaiadr3"),
+        tap_columns=_GSPC_COLUMNS,
+    ),
+    # Gaia DR4 GSPC (2026-12-02; 566 million stars vs 219 million in DR3):
+    # opt-in (catalog = "gaiadr4-synth"), served by the ESA archive only.
+    # DR4 known issue: its Johnson B is incomplete (colour range cut at
+    # BP-RP >= 0.5 instead of -0.5); R, V, I and SDSS are unaffected.
+    "gaia4_synth": CatalogSpec(
+        name="GaiaDR4-synth", vizier_id="",
+        ra_col="RA_ICRS", de_col="DE_ICRS", extract=_gaia_synth_band,
+        columns=_GAIA_SYNTH_COLUMNS,
+        native_bands=("B", "V", "R", "I", "g", "r", "i", "z"),
+        tap_services=(tap.ESA,), tap_query=_gspc_query("gaiadr4"),
+        tap_columns=_GSPC_COLUMNS,
     ),
     "refcat2": CatalogSpec(
         name="ATLAS-RefCat2", vizier_id="J/ApJ/867/105/refcat2",
@@ -294,6 +350,9 @@ _CATALOG_ALIASES = {
     "atlas-refcat2": "refcat2", "atlasrefcat2": "refcat2",
     "gaia": "gaia_synth", "gaia_synth": "gaia_synth", "gaia-synth": "gaia_synth",
     "gaiadr3-synth": "gaia_synth", "synth": "gaia_synth", "syntphot": "gaia_synth",
+    "gaia4": "gaia4_synth", "gaiadr4": "gaia4_synth", "gaia-dr4": "gaia4_synth",
+    "gaia4_synth": "gaia4_synth", "gaia4-synth": "gaia4_synth",
+    "gaiadr4-synth": "gaia4_synth",
     "apass": "apass", "apass9": "apass",
     "ps1": "ps1", "ps": "ps1", "panstarrs": "ps1", "pan-starrs": "ps1",
     "pan-starrs1": "ps1", "panstarrs1": "ps1",
@@ -331,6 +390,64 @@ def resolve_catalog_key(name):
 DEFAULT_HIERARCHY = ["refcat2", "gaia_synth", "apass"]
 
 
+def _rename_tap(t, mapping):
+    """TAP rows -> a table with the Vizier column names of `mapping`
+    (archive name -> Vizier name, matched case-insensitively). Masked values
+    become NaN (floats) or 0 (integer flags: 'not validated')."""
+    lower = {c.lower(): c for c in t.colnames}
+    out = Table()
+    for arch, name in mapping.items():
+        c = lower.get(arch.lower())
+        if c is None:
+            continue
+        col = t[c]
+        if hasattr(col, "filled"):
+            col = col.filled(np.nan if col.dtype.kind == "f" else 0)
+        out[name] = np.asarray(col)
+    return out
+
+
+def _fetch_rows(spec, center, radius, row_limit):
+    """The raw rows of one catalog cone (a Table), or None when there are none.
+
+    Vizier first, through :mod:`mophot.vizier`'s mirror fallback. A catalog
+    that is not on Vizier, or that no Vizier server could serve, is asked of
+    its TAP services (:mod:`mophot.tap`; the Gaia archives for the Gaia
+    synthetic photometry) and its rows renamed to the Vizier columns, so the
+    extractors are shared. Raises :class:`VizierUnreachable` (with every
+    server and service tried) when nobody could be asked: an outage must
+    never read as "no stars"."""
+    errors = {}
+    if spec.vizier_id:
+        # g & r are already in every spec's default columns, so the colour
+        # bands need no extra request. "+_r" makes Vizier sort by distance from
+        # the cone centre: if row_limit truncates a dense (galactic-plane) cone,
+        # coverage shrinks to a smaller *symmetric* cone instead of whatever
+        # slab Vizier's native row order produces (a dec-zone slice missed a
+        # third of the 15624 Lamberton field entirely).
+        try:
+            res = vizier.query_region(spec.vizier_id, center, radius,
+                                      ["+_r"] + spec.columns, row_limit)
+            return res[0] if len(res) else None
+        except VizierUnreachable as exc:
+            if not spec.tap_services:
+                raise
+            errors.update(exc.errors)
+            log.info("%s: no Vizier server answered; asking %s", spec.name,
+                     ", ".join(tap.host(s) for s in spec.tap_services))
+    if not spec.tap_services:
+        return None
+    radius_deg = (radius.to_value(u.deg) if hasattr(radius, "to_value")
+                  else float(radius))
+    try:
+        t = tap.query(spec.name, spec.tap_services,
+                      spec.tap_query(center, radius_deg, row_limit))
+    except tap.TapUnreachable as exc:
+        raise VizierUnreachable(spec.vizier_id or spec.name,
+                                {**errors, **exc.errors}) from exc
+    return _rename_tap(t, spec.tap_columns) if len(t) else None
+
+
 def _query_one(spec, center, radius, band, mag_limit, max_err, row_limit, color_bands,
                solar=False, solcol=0.2):
     """Query a single catalog spec; return a Table of **all** usable stars
@@ -338,19 +455,11 @@ def _query_one(spec, center, radius, band, mag_limit, max_err, row_limit, color_
     No min/max-star cut — the caller decides which catalog to keep. ``solar``
     keeps only ~solar-colour stars (``+/- solcol``; see :func:`_solar_mask`)."""
     try:
-        # g & r are already in every spec's default columns, so the colour bands
-        # need no extra request. "+_r" makes Vizier sort by distance from the
-        # cone centre: if row_limit truncates a dense (galactic-plane) cone,
-        # coverage shrinks to a smaller *symmetric* cone instead of whatever
-        # slab Vizier's native row order produces (a dec-zone slice missed a
-        # third of the 15624 Lamberton field entirely).
-        # Server/mirror fallback lives in mophot.vizier; an unreachable
+        # Vizier mirror / TAP fallback lives in _fetch_rows; an unreachable
         # network raises VizierUnreachable (handled below), never "no stars".
-        res = vizier.query_region(spec.vizier_id, center, radius,
-                                  ["+_r"] + spec.columns, row_limit)
-        if not len(res):
+        t = _fetch_rows(spec, center, radius, row_limit)
+        if t is None:
             return None
-        t = res[0]
         truncated = 0 < row_limit <= len(t)
         got = spec.extract(t, band)
         if got is None:

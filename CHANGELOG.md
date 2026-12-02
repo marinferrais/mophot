@@ -17,6 +17,23 @@ pipeline as it is. Releases get a version heading when one is cut.
   cache key is bumped (`catalog-v6`), so a re-run of calibrate re-queries
   instead of reusing a table chosen by the old rule; finished nights are
   not re-run by themselves (the night config hash is unchanged).
+- **Gaia synthetic photometry from the Gaia archives when Vizier is down.**
+  New `mophot.tap` runs asynchronous TAP jobs on the ESA Gaia archive, then
+  Gaia@AIP, with the same honest-failure rules as `mophot.vizier`: network
+  errors, HTTP 5xx/404/408/429 (the ESA archive rate-limited everything on
+  2026-12-02) and job time-outs move on to the next service and are
+  remembered for 10 min; a rejected query is raised, not taken for an
+  outage. `GaiaDR3-synth` is still read from Vizier I/360 first and falls
+  back to `gaiadr3.synthetic_photometry_gspc` (joined with `gaia_source`
+  for positions, nearest rows first) only when no Vizier server answers;
+  the rows are renamed to the Vizier columns so both paths share one
+  extractor. An unreachable everything raises `VizierUnreachable` naming
+  every Vizier server and TAP service tried.
+- **Gaia DR4 synthetic photometry, opt-in.** New catalog `gaia4_synth`
+  (`GaiaDR4-synth`; `catalog = "gaia4"`), read from the ESA archive's
+  `gaiadr4.synthetic_photometry_gspc` (566 million stars vs 219 million in
+  DR3; released 2026-12-02). Not in the default hierarchy. DR4 known issue:
+  its Johnson B is incomplete; R, V, I and SDSS are not affected.
 - **An unreachable Vizier is no longer reported as "no stars".**
   `catalogs._query_one` swallowed every exception and returned `None`, so a
   DNS failure read as `no reference catalog with >= 3 stars in band 'R'`

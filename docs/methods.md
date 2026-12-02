@@ -74,10 +74,13 @@ on the flux ratios of stars shared between frames). Relative, like `broeg`,
 but without needing any star to be present in *all* frames.
 
 **Reference catalogs.** Providers (`refcat2`, `gaia`, `apass`, `ps1`,
-`sdss`) are tried in a hierarchy (or forced via `catalog`); magnitudes are
-transformed to the observed band with standard transformations
-(Tonry, Lupton, Gaia-synthetic) when the catalog lacks it natively. All
-queries are cached on disk, so re-runs are offline.
+`sdss`; `gaia4` on request) are tried in a hierarchy (or forced via
+`catalog`); magnitudes are transformed to the observed band with standard
+transformations (Tonry, Lupton, Gaia-synthetic) when the catalog lacks it
+natively. Gaia synthetic photometry keeps only magnitudes inside the
+validated standardisation range (`*Flag` = 1) and is fetched from the Gaia
+archives over TAP when Vizier is down (DR4: always). All queries are cached
+on disk, so re-runs are offline.
 
 **Field regimes.** The pipeline detects from the WCS drift whether the mount
 tracked the stars (*tracked*: a fixed star list is matched through every

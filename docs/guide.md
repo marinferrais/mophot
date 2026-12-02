@@ -81,7 +81,7 @@ star network. `broeg`/`broeg_zp` need common stars and refuse a drifting
 field loudly.
 
 Catalog knobs (`[calibrate]`): `catalog` forces one provider (`refcat2`,
-`gaia`, `apass`, `ps1`, `sdss`); `solar_colors` keeps only solar-colour
+`gaia`, `gaia4`, `apass`, `ps1`, `sdss`); `solar_colors` keeps only solar-colour
 calibrators (asteroids reflect sunlight); `color_term` fits a zero-point
 colour coefficient; `zp_robust` uses a per-frame median instead of the
 weighted mean (kills single-star "sawtooth"); `reject_variable_comps`
@@ -93,6 +93,19 @@ flux is non-linear, and a star saturated in every frame looks perfectly
 constant, so the variability index alone cannot catch it. Set the true
 level per instrument via `[observatory.<CODE>.defaults.calibrate]` in the
 registry override.
+
+**Gaia synthetic photometry.** `gaia` is the Gaia DR3 Synthetic Photometry
+Catalogue (Cousins BVRI and SDSS griz measured directly from the BP/RP
+spectra, G ≲ 17.65). Only stars whose `*Flag` is 1 (G and BP−RP inside the
+validated standardisation range) are used. It is read from Vizier (I/360)
+and, when no Vizier server answers, from the Gaia archives over TAP: the
+ESA archive, then Gaia@AIP (`mophot.tap`). `gaia4` (`gaiadr4-synth`) is the
+Gaia DR4 catalogue (566 million stars, from 2026-12-02), served by the ESA
+archive only and therefore opt-in: set `catalog = "gaia4"` to use it (a new
+config value, so calibrate re-runs). Its positions are at J2017.5 (DR3:
+J2016.0), without proper-motion propagation, as for every catalog; its
+Johnson B is incomplete in DR4 (a known issue), its R, V, I and SDSS bands
+are not affected.
 
 **Vizier servers.** All catalog (and VSX) queries go through
 `mophot.vizier`, which falls back across mirrors when a server cannot be
