@@ -5,6 +5,18 @@ pipeline as it is. Releases get a version heading when one is cut.
 
 ## Unreleased — Vizier mirror fallback, honest network errors
 
+- **Gaia-synth kept the wrong stars (fix; changes calibrations).** The
+  Gaia DR3 synthetic photometry `*Flag` is 1 when a star's G and BP-RP lie
+  in the validated standardisation range and 0 when its magnitude is an
+  extrapolation (Montegriffo et al. 2023, Sect. 6.2; Vizier I/360 copies
+  the archive values). `_gaia_synth_band` kept only flag 0, i.e. the ~6%
+  extrapolated stars, and dropped the 94% validated ones, so Gaia-synth
+  looked sparse and lost the direct-band choice to RefCat2/APASS9 (every 2P
+  TRAPPIST night of 2026-10/11 was calibrated on APASS9; TS 2026-11-29 got
+  a 4-star Gaia-synth table). Validated stars are now kept. The catalog
+  cache key is bumped (`catalog-v6`), so a re-run of calibrate re-queries
+  instead of reusing a table chosen by the old rule; finished nights are
+  not re-run by themselves (the night config hash is unchanged).
 - **An unreachable Vizier is no longer reported as "no stars".**
   `catalogs._query_one` swallowed every exception and returned `None`, so a
   DNS failure read as `no reference catalog with >= 3 stars in band 'R'`

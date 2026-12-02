@@ -153,8 +153,10 @@ def _fetch_catalog(ctx, per_frame, band):
     # cache version: bump when the catalog *selection* logic changes so a
     # re-run does not silently reuse a table chosen by the old rule (v2 =
     # density-aware direct-vs-transformed choice; v5 = tracked-field star cap
-    # 300 -> 10000 + distance-sorted Vizier truncation, see calib.catalogs)
-    payload = json.dumps(["catalog-v5", cfg.catalog, band, cfg.solar_colors,
+    # 300 -> 10000 + distance-sorted Vizier truncation; v6 = Gaia-synth flag
+    # sense fixed - validated stars kept, so Gaia-synth is ~16x denser and
+    # can win fields it lost before; see calib.catalogs)
+    payload = json.dumps(["catalog-v6", cfg.catalog, band, cfg.solar_colors,
                           bool(color_bands),
                           np.round(centers, 5).tolist(),
                           round(float(radius.to_value(u.deg)), 5)])

@@ -63,7 +63,14 @@ def _gaia_synth_band(t, band):
     """Direct Johnson-Cousins (U,B,V,R,I) or SDSS (g,r,i,z,y) mag + error.
 
     The catalog has no magnitude-error column; we derive it from the synthetic
-    flux: sigma_mag = 1.0857 * e_F / F. ``*Flag`` selects clean photometry.
+    flux: sigma_mag = 1.0857 * e_F / F.
+
+    ``*Flag`` (Gaia ``*_flag``) is **1** when the star's G magnitude and BP-RP
+    colour lie in the range where the standardisation was validated, **0**
+    when the magnitude extrapolates it (Gaia Collaboration, Montegriffo et al.
+    2023, Sect. 6.2; 206 of the 219 million R magnitudes are validated). Only
+    validated magnitudes are kept. (Up to 2026-12 this test was inverted and
+    kept only the ~6% extrapolated stars, which made Gaia-synth look sparse.)
     """
     jc = {"U": "U", "B": "B", "V": "V", "R": "R", "I": "I"}
     sdss = {"g": "g", "r": "r", "i": "i", "z": "z", "y": "y"}
@@ -81,9 +88,13 @@ def _gaia_synth_band(t, band):
     with np.errstate(divide="ignore", invalid="ignore"):
         err = 1.0857 * eflux / flux
     flagcol = f"{m[0]}Flag"        # 'RFlag' for Rmag, 'rFlag' for rmag
-    flag = (np.asarray(t[flagcol], dtype=float) if flagcol in t.colnames
-            else np.zeros_like(mag))
-    err[(~np.isfinite(mag)) | (~np.isfinite(err)) | (flag != 0)] = np.nan
+    if flagcol in t.colnames:
+        col = t[flagcol]
+        col = col.filled(0) if hasattr(col, "filled") else col   # no flag: not validated
+        validated = np.asarray(col, dtype=float) == 1
+    else:
+        validated = np.ones(len(mag), dtype=bool)
+    err[(~np.isfinite(mag)) | (~np.isfinite(err)) | ~validated] = np.nan
     return mag, err
 
 
