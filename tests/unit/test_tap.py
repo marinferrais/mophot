@@ -86,13 +86,19 @@ class _FakeService:
     behaviour: dict = {}
     calls: list = []
     jobs: list = []
+    sessions: list = []          # (host, session) of every service built
 
-    def __init__(self, url):
-        self.url = url
+    def __init__(self, url, session=None):
+        self.url, self.session = url, session
+        _FakeService.sessions.append((tap.host(url), session))
 
     def submit_job(self, adql, language="ADQL"):
         what = _FakeService.behaviour.get(self.url, "rows")
         _FakeService.calls.append((tap.host(self.url), adql))
+        if what == "403-if-logged-in":   # a wrong or revoked API token
+            if self.session is not None:
+                raise pyvo.dal.DALServiceError("Invalid token.", 403, None, self.url)
+            what = "rows"
         if what in ("429", "504"):
             raise pyvo.dal.DALServiceError(f"HTTP {what}", int(what), None, self.url)
         if what == "busy400":
@@ -117,6 +123,7 @@ def fake_tap(monkeypatch):
     monkeypatch.setattr(pyvo.dal, "TAPService", _FakeService)
     monkeypatch.setattr(tap, "POLL_S", 0.0)
     _FakeService.behaviour, _FakeService.calls, _FakeService.jobs = {}, [], []
+    _FakeService.sessions = []
     tap.reset()
     yield
     tap.reset()
@@ -316,3 +323,130 @@ def test_network_error_classification():
         requests.exceptions.ConnectionError("refused"), ESA))
     assert not tap.is_network_error(pyvo.dal.DALQueryError("no such table"))
     assert not tap.is_network_error(KeyError("x"))
+
+
+# --- logging in (own job queue instead of the shared anonymous one) -----------------
+
+SECRET = "s3cret-pw"
+
+
+@pytest.fixture
+def esa_login(monkeypatch):
+    """Fake ESA form login: records (url, data); answers `status` (200 = ok)."""
+    rec = SimpleNamespace(calls=[], status=200)
+
+    def post(self, url, data=None, timeout=None, **kw):
+        rec.calls.append((url, dict(data or {})))
+        return SimpleNamespace(status_code=rec.status)
+
+    monkeypatch.setattr(requests.Session, "post", post)
+    return rec
+
+
+def _netrc(tmp_path, monkeypatch, text):
+    path = tmp_path / "netrc"
+    path.write_text(text)
+    path.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(path))
+
+
+def test_without_credentials_jobs_run_anonymously(vizier_down, esa_login):
+    assert len(_one("gaia_synth")) == 2
+    assert _FakeService.sessions == [("gea.esac.esa.int", None)]
+    assert esa_login.calls == [] and not tap.logged_in(ESA)
+
+
+def test_esa_login_from_netrc(tmp_path, monkeypatch, vizier_down, esa_login, mlog):
+    _netrc(tmp_path, monkeypatch, f"machine gea.esac.esa.int login alice password {SECRET}\n")
+    assert len(_one("gaia_synth")) == 2
+    assert len(_one("gaia_synth")) == 2                  # one login per process
+    assert esa_login.calls == [("https://gea.esac.esa.int/tap-server/login",
+                                {"username": "alice", "password": SECRET})]
+    assert all(s is tap._sessions[ESA] is not None for _, s in _FakeService.sessions)
+    assert "logged in as alice" in mlog.text and SECRET not in mlog.text
+
+
+def test_credentials_go_to_their_own_archive_only(tmp_path, monkeypatch):
+    _netrc(tmp_path, monkeypatch, f"machine gea.esac.esa.int login alice password {SECRET}\n")
+    assert tap.credentials(ESA) == ("alice", SECRET)
+    assert tap.credentials(AIP) is None
+    assert tap.credentials("https://example.org/tap") is None
+
+
+def test_environment_wins_over_netrc(tmp_path, monkeypatch):
+    _netrc(tmp_path, monkeypatch, "machine gea.esac.esa.int login alice password a\n"
+                                  "machine gaia.aip.de password netrc-token\n")
+    monkeypatch.setenv("MOPHOT_GAIA_ESA_USER", "bob")
+    monkeypatch.setenv("MOPHOT_GAIA_ESA_PASSWORD", "b")
+    monkeypatch.setenv("MOPHOT_GAIA_AIP_TOKEN", "env-token")
+    assert tap.credentials(ESA) == ("bob", "b")
+    assert tap.credentials(AIP) == ("", "env-token")
+
+
+def test_aip_token_is_sent_as_authorization_header(monkeypatch, vizier_down, esa_login):
+    monkeypatch.setenv("MOPHOT_GAIA_AIP_TOKEN", "abc123")
+    _FakeService.behaviour = {ESA: "429"}
+    assert len(_one("gaia_synth")) == 2
+    (h1, s1), (h2, s2) = _FakeService.sessions
+    assert (h1, s1) == ("gea.esac.esa.int", None)        # no ESA credentials
+    assert h2 == "gaia.aip.de" and s2.headers["Authorization"] == "Token abc123"
+    assert esa_login.calls == []                         # a token needs no login
+
+
+def test_refused_login_is_warned_and_the_job_runs_anonymously(
+        tmp_path, monkeypatch, vizier_down, esa_login, mlog):
+    _netrc(tmp_path, monkeypatch, f"machine gea.esac.esa.int login alice password {SECRET}\n")
+    esa_login.status = 401
+    assert len(_one("gaia_synth")) == 2
+    assert _FakeService.sessions == [("gea.esac.esa.int", None)]
+    assert "login as alice refused (HTTP 401 - wrong user name or password?)" in mlog.text
+    assert SECRET not in mlog.text
+    assert len(esa_login.calls) == 1                     # not retried on every query
+    _one("gaia_synth")
+    assert len(esa_login.calls) == 1
+
+
+def test_rejected_token_falls_back_to_anonymous(monkeypatch, mlog):
+    monkeypatch.setenv("MOPHOT_GAIA_AIP_TOKEN", "revoked")
+    _FakeService.behaviour = {AIP: "403-if-logged-in"}
+    assert len(tap.query("x", [AIP], "SELECT 1")) == 4
+    assert [s is None for _, s in _FakeService.sessions] == [False, True]
+    assert "gaia.aip.de refused your credentials" in mlog.text
+    assert tap._sessions[AIP] is None and AIP not in tap._dead
+    tap.query("x", [AIP], "SELECT 1")                   # anonymous from now on
+    assert _FakeService.sessions[-1][1] is None
+
+
+def test_unreadable_netrc_is_warned_not_fatal(tmp_path, monkeypatch, mlog):
+    _netrc(tmp_path, monkeypatch, "garbage line\n")
+    assert tap.credentials(ESA) is None
+    assert "not reading" in mlog.text and "bad toplevel token" in mlog.text
+
+
+def test_unreachable_error_says_which_archives_were_asked_anonymously(
+        monkeypatch, tmp_path):
+    from mophot.steps import calibrate as calibrate_step
+    from mophot.steps.base import StepError
+
+    errors = {"vizier.cds.unistra.fr": "HTTP 404 (service unavailable)",
+              "gea.esac.esa.int": "HTTP 429 (rate limited)",
+              "gaia.aip.de": "HTTP 504 (service unavailable)"}
+
+    def unreachable(*a, **k):
+        raise vizier.VizierUnreachable("I/360/syntphot", errors)
+
+    monkeypatch.setattr(calibrate_step.cat_mod, "query_catalog", unreachable)
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(calibrate=SimpleNamespace(
+            catalog="", color_term=False, solar_colors=False)),
+        store=SimpleNamespace(path=lambda rel: tmp_path / rel))
+    per_frame = [{"radec": np.array([[6.27, 18.84], [6.28, 18.85]])}]
+    with pytest.raises(StepError) as err:
+        calibrate_step._fetch_catalog(ctx, per_frame, "R")
+    msg = str(err.value)
+    assert "Asked gea.esac.esa.int, gaia.aip.de anonymously" in msg
+    assert "Gaia archive accounts" in msg
+    monkeypatch.setenv("MOPHOT_GAIA_AIP_TOKEN", "abc123")   # AIP logged in
+    tap.reset()
+    assert tap.login_hint(errors).startswith("Asked gea.esac.esa.int anonymously")
+    assert tap.login_hint({"vizier.cds.unistra.fr": "x"}) == ""

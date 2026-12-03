@@ -109,6 +109,27 @@ J2016.0), without proper-motion propagation, as for every catalog; its
 Johnson B is incomplete in DR4 (a known issue), its R, V, I and SDSS bands
 are not affected.
 
+**Gaia archive accounts.** Each Gaia archive gives anonymous users one
+shared job queue, which can stay full for days (it did after DR4's
+release); an account gets you a queue of your own. mophot logs in when it
+finds credentials, in `~/.netrc` (keep it private: `chmod 600 ~/.netrc`):
+
+```
+machine gea.esac.esa.int login <user name> password <password>
+machine gaia.aip.de password <API token>
+```
+
+The first line is your ESA Gaia archive account (register on
+https://gea.esac.esa.int/archive/), the second the API token of your
+Gaia@AIP account (https://gaia.aip.de). The environment variables
+`MOPHOT_GAIA_ESA_USER` + `MOPHOT_GAIA_ESA_PASSWORD` and
+`MOPHOT_GAIA_AIP_TOKEN` take precedence, and `NETRC` points at another
+netrc file. Credentials are sent to their own archive only, never written
+to the night config or the logs, and do not change any config hash. A
+refused login or token is warned about and the query runs anonymously.
+When calibrate cannot reach any catalog server it says which archives it
+asked anonymously.
+
 **Vizier servers.** All catalog (and VSX) queries go through
 `mophot.vizier`, which falls back across mirrors when a server cannot be
 reached or is not serving Vizier (DNS failure, timeout, HTTP 5xx, outage

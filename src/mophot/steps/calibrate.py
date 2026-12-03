@@ -31,7 +31,7 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import Table
 
-from .. import vizier
+from .. import tap, vizier
 from ..calib import catalogs as cat_mod
 from ..calib.ensemble import (assemble_matrix, cull_blends, fill_gaps,
                               frame_fraction, match_frames_to_master)
@@ -182,11 +182,13 @@ def _fetch_catalog(ctx, per_frame, band):
                 color_bands=color_bands, solar=cfg.solar_colors)
     except VizierUnreachable as exc:
         tried = "; ".join(f"{s}: {e}" for s, e in exc.errors.items())
+        hint = tap.login_hint(exc.errors)    # Gaia archives asked anonymously
         raise StepError(
             f"reference catalog unavailable: Vizier could not be reached "
             f"({tried}). This is a network problem, not a lack of stars - "
             f"check connectivity/DNS, or list a reachable server first in "
-            f"${vizier.ENV_VAR} (comma-separated)") from exc
+            f"${vizier.ENV_VAR} (comma-separated)"
+            + (f". {hint}" if hint else "")) from exc
     if out is not None:
         if out.meta.get("truncated"):
             log.warning(

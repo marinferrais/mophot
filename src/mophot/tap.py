@@ -16,11 +16,21 @@ they are, not taken for an outage.
 Like :mod:`mophot.vizier`, which service answers does not change the
 science and lives outside the night config (no config hash change).
 
+Logging in. Each archive gives anonymous users one shared job queue, which
+can stay full for days (after DR4's release, 2026-12). With an account you
+get your own: when :func:`credentials` finds some for a service (environment
+variables :data:`ENV`, else ``~/.netrc`` by host name), its jobs run logged
+in - the ESA archive through its form login (a session cookie, as
+``astroquery.gaia`` does), Gaia@AIP with the account's API token. Credentials
+go to their own archive only and never into the night config or the logs; a
+refused login or token is warned about and the query runs anonymously.
+
 The TAP client is pyvo, which astroquery already depends on.
 """
 
 from __future__ import annotations
 
+import os
 import time
 
 from .logs import logger
@@ -46,6 +56,16 @@ QUEUE_FULL = ("too many active jobs", "maximum number of jobs")
 _dead: dict[str, tuple[float, str]] = {}   # service -> (monotonic time, reason)
 _noted: set[tuple[str, str]] = set()       # (label, service) already logged
 
+# How each service takes a login: "password" = the ESA archive's form login
+# (POST user name + password to <service>/../login, keep the session cookie);
+# "token" = a Daiquiri API token sent as "Authorization: Token <key>".
+LOGIN = {ESA: "password", AIP: "token"}
+# Environment variables (user, secret) per service; they win over ~/.netrc.
+ENV = {ESA: ("MOPHOT_GAIA_ESA_USER", "MOPHOT_GAIA_ESA_PASSWORD"),
+       AIP: (None, "MOPHOT_GAIA_AIP_TOKEN")}
+LOGIN_TIMEOUT_S = 30.0
+_sessions: dict = {}   # service -> logged-in requests.Session, or None = anonymous
+
 
 class TapUnreachable(RuntimeError):
     """No TAP service could be reached for a query; ``errors`` maps each
@@ -59,9 +79,11 @@ class TapUnreachable(RuntimeError):
 
 
 def reset() -> None:
-    """Forget recently failed services (tests; a new run in one process)."""
+    """Forget recently failed services and logins (tests; a new run in one
+    process)."""
     _dead.clear()
     _noted.clear()
+    _sessions.clear()
 
 
 def host(url: str) -> str:
@@ -141,12 +163,114 @@ def _is_dead(url: str) -> bool:
     return True
 
 
-def _run_job(url: str, adql: str, timeout: float):
-    """One async TAP job on `url`; returns an astropy Table. Polls the phase
-    itself (pyvo's wait/timeout API differs between versions)."""
+def credentials(url: str):
+    """``(user, secret)`` for the TAP service `url`, or None: from the
+    :data:`ENV` variables, else from the netrc file (``$NETRC``, default
+    ``~/.netrc``) entry of the service's host. The secret is a password (ESA
+    archive) or an API token (Gaia@AIP; any or no user name)."""
+    import netrc
+
+    user_var, secret_var = ENV.get(url, (None, None))
+    secret = os.environ.get(secret_var, "") if secret_var else ""
+    if secret:
+        return (os.environ.get(user_var, "") if user_var else ""), secret
+    path = os.environ.get("NETRC") or None
+    try:
+        entry = netrc.netrc(path).authenticators(host(url))
+    except OSError:                     # no netrc file
+        return None
+    except netrc.NetrcParseError as exc:  # also: ~/.netrc readable by others
+        log.warning("not reading %s for the Gaia archive logins: %s",
+                    path or "~/.netrc", exc)
+        return None
+    if entry and entry[2]:
+        return entry[0] or "", entry[2]
+    return None
+
+
+def _login(url: str, user: str, secret: str):
+    """A requests Session logged in to `url`, or None (warned) when the
+    login is refused or cannot be made."""
+    import requests
+
+    session = requests.Session()
+    if LOGIN.get(url) == "token":       # checked by the service on first use
+        session.headers["Authorization"] = f"Token {secret}"
+        log.info("TAP service %s: using your API token", host(url))
+        return session
+    if not user:
+        log.warning("TAP service %s: a password but no user name; asking "
+                    "anonymously", host(url))
+        return None
+    login_url = url.rsplit("/", 1)[0] + "/login"
+    try:
+        resp = session.post(login_url, data={"username": user, "password": secret},
+                            timeout=LOGIN_TIMEOUT_S)
+    except requests.exceptions.RequestException as exc:
+        log.warning("TAP service %s: login failed (%s); asking anonymously",
+                    host(url), _short(exc))
+        return None
+    if resp.status_code != 200:
+        why = " - wrong user name or password?" if resp.status_code == 401 else ""
+        log.warning("TAP service %s: login as %s refused (HTTP %d%s); asking "
+                    "anonymously", host(url), user, resp.status_code, why)
+        return None
+    log.info("TAP service %s: logged in as %s", host(url), user)
+    return session
+
+
+def _session(url: str):
+    """The logged-in session for `url` (made once per process), or None to
+    ask anonymously (no credentials, or the login failed)."""
+    if url not in _sessions:
+        cred = credentials(url) if url in LOGIN else None
+        _sessions[url] = _login(url, *cred) if cred else None
+    return _sessions[url]
+
+
+def logged_in(url: str) -> bool:
+    """True when jobs on `url` run under your account."""
+    return _session(url) is not None
+
+
+def _run(url: str, adql: str, timeout: float):
+    """:func:`_run_job`, logged in when :func:`_session` has a login. A
+    login the service refuses (HTTP 401/403: wrong or revoked token, expired
+    session) is dropped with a warning and the job asked anonymously."""
+    session = _session(url)
+    if session is None:
+        return _run_job(url, adql, timeout)
+    try:
+        return _run_job(url, adql, timeout, session=session)
+    except Exception as exc:
+        if _status(exc) not in (401, 403):
+            raise
+        log.warning("TAP service %s refused your credentials (%s); asking "
+                    "anonymously", host(url), _short(exc))
+        _sessions[url] = None
+        return _run_job(url, adql, timeout)
+
+
+def login_hint(hosts) -> str:
+    """For an error message: the archives among `hosts` (host names) that
+    were asked anonymously, and how to log in; "" when there are none."""
+    anon = [host(u) for u in LOGIN if host(u) in set(hosts) and not logged_in(u)]
+    if not anon:
+        return ""
+    return (f"Asked {', '.join(anon)} anonymously: anonymous users share one "
+            f"job queue there, an account gives you your own (see 'Gaia "
+            f"archive accounts' in docs/guide.md)")
+
+
+def _run_job(url: str, adql: str, timeout: float, session=None):
+    """One async TAP job on `url` (with a logged-in requests `session`, if
+    given); returns an astropy Table. Polls the phase itself (pyvo's
+    wait/timeout API differs between versions)."""
     import pyvo
 
-    job = pyvo.dal.TAPService(url).submit_job(adql, language="ADQL")
+    service = (pyvo.dal.TAPService(url) if session is None
+               else pyvo.dal.TAPService(url, session=session))
+    job = service.submit_job(adql, language="ADQL")
     try:
         job.run()
         deadline = time.monotonic() + timeout
@@ -175,7 +299,7 @@ def query(label: str, services, adql: str, timeout: float | None = None):
     live = [s for s in order if not _is_dead(s)]
     for url in live:
         try:
-            table = _run_job(url, adql, timeout)
+            table = _run(url, adql, timeout)
         except Exception as exc:
             if not is_network_error(exc):
                 raise

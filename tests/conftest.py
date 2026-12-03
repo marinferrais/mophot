@@ -14,13 +14,21 @@ from scene import make_night, write_positions_file  # noqa: E402
 @pytest.fixture(autouse=True)
 def _no_tap_network(monkeypatch):
     """Tests never reach the Gaia archives: a TAP job fails like an
-    unreachable service unless a test installs its own fake (test_tap)."""
+    unreachable service unless a test installs its own fake (test_tap).
+    Nor do they see the developer's archive credentials (environment,
+    ~/.netrc): a test that wants some sets them itself."""
+    import os
+
     from mophot import tap
 
-    def offline(url, adql, timeout):
+    def offline(url, adql, timeout, session=None):
         raise ConnectionError("TAP network disabled in tests")
 
     monkeypatch.setattr(tap, "_run_job", offline)
+    monkeypatch.setenv("NETRC", os.devnull)
+    for names in tap.ENV.values():
+        for name in filter(None, names):
+            monkeypatch.delenv(name, raising=False)
     tap.reset()
     yield
     tap.reset()
