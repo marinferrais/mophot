@@ -34,6 +34,19 @@ pipeline as it is. Releases get a version heading when one is cut.
   `gaiadr4.synthetic_photometry_gspc` (566 million stars vs 219 million in
   DR3; released 2026-12-02). Not in the default hierarchy. DR4 known issue:
   its Johnson B is incomplete; R, V, I and SDSS are not affected.
+- **Gaia archive logins.** Anonymous users share one job queue per Gaia
+  archive, and after DR4's release it stayed full for days (2026-12-03:
+  ESA "maximum number of jobs ... in the queue (50)", Gaia@AIP "Too many
+  active jobs"). `mophot.tap` now logs in when credentials are found, from
+  `MOPHOT_GAIA_ESA_USER`/`MOPHOT_GAIA_ESA_PASSWORD`/`MOPHOT_GAIA_AIP_TOKEN`
+  or `~/.netrc` by host name: the ESA archive through its form login
+  (session cookie, as `astroquery.gaia`), Gaia@AIP with an API token. One
+  login per process; a refused login or token is warned about and the query
+  runs anonymously. Credentials go to their own archive only and stay out
+  of the config and logs (no config hash change). Calibrate's "unreachable"
+  error now names the archives it asked anonymously and points to the guide.
+  Tests never see the developer's credentials (`NETRC` and the variables are
+  masked in `conftest.py`).
 - **An unreachable Vizier is no longer reported as "no stars".**
   `catalogs._query_one` swallowed every exception and returned `None`, so a
   DNS failure read as `no reference catalog with >= 3 stars in band 'R'`
