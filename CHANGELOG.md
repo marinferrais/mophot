@@ -29,6 +29,16 @@ pipeline as it is. Releases get a version heading when one is cut.
   the rows are renamed to the Vizier columns so both paths share one
   extractor. An unreachable everything raises `VizierUnreachable` naming
   every Vizier server and TAP service tried.
+- **A full Gaia archive job queue is "busy", not "bad query".** Both
+  archives give anonymous users one shared job queue, and after DR4's
+  release other people's jobs kept them full (2026-12-03). The ESA archive
+  says so with HTTP 429, Gaia@AIP with an HTTP 400 "Too many active jobs",
+  which `mophot.tap` took for a rejected query: the catalog was skipped and
+  calibrate failed with "no reference catalog with >= 3 stars". A queue-full
+  answer (any status) now counts as a busy service: the next one is asked,
+  and with all busy calibrate reports the catalog unreachable, e.g.
+  `gaia.aip.de: HTTP 400 (job queue full)`. Other HTTP 400s are still
+  rejected queries.
 - **Gaia DR4 synthetic photometry, opt-in.** New catalog `gaia4_synth`
   (`GaiaDR4-synth`; `catalog = "gaia4"`), read from the ESA archive's
   `gaiadr4.synthetic_photometry_gspc` (566 million stars vs 219 million in
