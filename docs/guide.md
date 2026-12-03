@@ -99,7 +99,9 @@ Catalogue (Cousins BVRI and SDSS griz measured directly from the BP/RP
 spectra, G ≲ 17.65). Only stars whose `*Flag` is 1 (G and BP−RP inside the
 validated standardisation range) are used. It is read from Vizier (I/360)
 and, when no Vizier server answers, from the Gaia archives over TAP: the
-ESA archive, then Gaia@AIP (`mophot.tap`). `gaia4` (`gaiadr4-synth`) is the
+ESA archive, then Gaia@AIP (`mophot.tap`). An archive that is down, rate
+limited or has a full job queue (anonymous users share one queue) is
+skipped like an unreachable Vizier server. `gaia4` (`gaiadr4-synth`) is the
 Gaia DR4 catalogue (566 million stars, from 2026-12-02), served by the ESA
 archive only and therefore opt-in: set `catalog = "gaia4"` to use it (a new
 config value, so calibrate re-runs). Its positions are at J2017.5 (DR3:

@@ -58,8 +58,30 @@ class _FakeJob:
         self.deleted = True
 
 
+def _http_error(url, status, body):
+    """pyvo's error for an HTTP answer, as raised on submit (cause = the
+    requests HTTPError carrying the response)."""
+    resp = requests.Response()
+    resp.status_code, resp.url = status, url + "/async"
+    resp._content = body.encode()
+    resp.headers["content-type"] = "application/xml; charset=utf-8"
+    err = requests.exceptions.HTTPError(f"{status} Client Error for url: {resp.url}",
+                                        response=resp)
+    return pyvo.dal.DALServiceError.from_except(err, url)
+
+
+# the archives' own words, 2026-12-03 (shared anonymous queues full)
+AIP_BUSY = ('<VOTABLE><RESOURCE type="results"><INFO name="QUERY_STATUS" value="ERROR">'
+            'QUERY: Too many active jobs. Please abort some of your active jobs or wait '
+            'until they are completed.</INFO></RESOURCE></VOTABLE>')
+ESA_BUSY = ("<html><body><h1>SERVICE ERROR - 429</h1><li><b>Message: </b>User (anonymous) "
+            "has reached the maximum number of jobs allowed per user in the queue (50). "
+            "Please wait until this queue gets released.</li></body></html>")
+
+
 class _FakeService:
-    """Per-URL behaviour: 'rows' | 'empty' | '429' | '504' | 'dns' | 'hang' | 'error'."""
+    """Per-URL behaviour: 'rows' | 'empty' | '429' | '504' | 'dns' | 'hang' |
+    'error' | 'busy400' (AIP's full queue) | 'busy429' (ESA's) | 'bad400'."""
 
     behaviour: dict = {}
     calls: list = []
@@ -73,6 +95,13 @@ class _FakeService:
         _FakeService.calls.append((tap.host(self.url), adql))
         if what in ("429", "504"):
             raise pyvo.dal.DALServiceError(f"HTTP {what}", int(what), None, self.url)
+        if what == "busy400":
+            raise _http_error(self.url, 400, AIP_BUSY)
+        if what == "busy429":
+            raise _http_error(self.url, 429, ESA_BUSY)
+        if what == "bad400":
+            raise _http_error(self.url, 400, "<VOTABLE><INFO name='QUERY_STATUS' "
+                              "value='ERROR'>Unknown column 'rmag'</INFO></VOTABLE>")
         if what == "dns":
             raise pyvo.dal.DALServiceError.from_except(
                 requests.exceptions.ConnectionError(
@@ -199,6 +228,33 @@ def test_hung_job_times_out_and_falls_back(vizier_down, monkeypatch):
     assert len(_one("gaia_synth")) == 2
     assert "timed out" in tap._dead[ESA][1]
     assert all(j.deleted for j in _FakeService.jobs)
+
+
+def test_full_job_queues_are_busy_services_not_bad_queries(vizier_down):
+    """2026-12-03: both archives' shared anonymous queues were full; ESA said
+    so with a 429, Gaia@AIP with an HTTP 400. That is a busy service: the
+    catalog is reported unreachable, never "no reference catalog with >= 3
+    stars"."""
+    _FakeService.behaviour = {ESA: "busy429", AIP: "busy400"}
+    with pytest.raises(vizier.VizierUnreachable) as err:
+        _one("gaia_synth")
+    assert err.value.errors["gea.esac.esa.int"] == "HTTP 429 (job queue full)"
+    assert err.value.errors["gaia.aip.de"] == "HTTP 400 (job queue full)"
+    assert AIP in tap._dead
+
+
+def test_full_aip_queue_moves_on_to_the_next_service():
+    _FakeService.behaviour = {AIP: "busy400"}
+    assert len(tap.query("x", [AIP, ESA], "SELECT 1")) == 4
+    assert [h for h, _ in _FakeService.calls] == ["gaia.aip.de", "gea.esac.esa.int"]
+
+
+def test_other_http_400_is_still_a_rejected_query():
+    _FakeService.behaviour = {AIP: "bad400"}
+    with pytest.raises(pyvo.dal.DALServiceError):
+        tap.query("x", [AIP, ESA], "SELECT 1")
+    assert AIP not in tap._dead
+    assert [h for h, _ in _FakeService.calls] == ["gaia.aip.de"]
 
 
 def test_everything_down_is_unreachable_naming_vizier_and_archives(vizier_down):

@@ -7,10 +7,11 @@ down (2026-11/12 CDS outage), and Gaia DR4 is served there only (from
 (AIP refuses synchronous queries; async also has no small row cap) on the
 first service that answers, moving on when a service cannot be reached or is
 overloaded: connection errors and timeouts, HTTP 5xx, 404/408 and 429 (rate
-limiting; the ESA archive answered nothing but 429 on DR4 release day). A
-service that failed is skipped for ``DEAD_TTL_S`` seconds. Errors in the
-query itself (bad ADQL, unknown table) are raised as they are, not taken
-for an outage.
+limiting; the ESA archive answered nothing but 429 on DR4 release day), and
+a full job queue whatever its status (:data:`QUEUE_FULL`: Gaia@AIP says so
+with an HTTP 400). A service that failed is skipped for ``DEAD_TTL_S``
+seconds. Errors in the query itself (bad ADQL, unknown table) are raised as
+they are, not taken for an outage.
 
 Like :mod:`mophot.vizier`, which service answers does not change the
 science and lives outside the night config (no config hash change).
@@ -33,6 +34,14 @@ DEAD_TTL_S = 600.0
 JOB_TIMEOUT_S = 180.0      # one cone of synthetic photometry takes seconds
 POLL_S = 1.0
 UNAVAILABLE_STATUS = {404, 408, 429}
+# A full job queue means "busy", not "bad query", but only the answer's body
+# says so: the ESA archive gives HTTP 429 "User (anonymous) has reached the
+# maximum number of jobs allowed per user in the queue (50)", Gaia@AIP an
+# HTTP 400 VOTable "Too many active jobs". Anonymous users share one queue
+# on both, which other people's jobs filled for days after DR4's release
+# (2026-12-03), so the 400 read as a rejected query and calibrate reported
+# "no reference catalog with >= 3 stars".
+QUEUE_FULL = ("too many active jobs", "maximum number of jobs")
 
 _dead: dict[str, tuple[float, str]] = {}   # service -> (monotonic time, reason)
 _noted: set[tuple[str, str]] = set()       # (label, service) already logged
@@ -69,16 +78,34 @@ def _status(exc: BaseException):
     return int(code) if isinstance(code, int) and code > 0 else None
 
 
+def _queue_full(exc: BaseException) -> bool:
+    """True when the error (its message, or the body of the HTTP answer
+    behind it) says the service's job queue is full."""
+    texts = [str(exc)]
+    for e in (exc, getattr(exc, "cause", None)):
+        resp = getattr(e, "response", None)
+        if resp is not None:
+            try:
+                texts.append(str(resp.text)[:4000])
+            except Exception:
+                pass
+    text = " ".join(texts).lower()
+    return any(key in text for key in QUEUE_FULL)
+
+
 def is_network_error(exc: BaseException) -> bool:
     """True when `exc` means the service could not be reached or is not
-    serving (DNS, connect, timeout, 5xx, 404/408/429), as opposed to a
-    rejected query. Works across pyvo versions: classifies by HTTP status and
-    by the underlying ``cause``, not by pyvo-version-specific subclasses."""
+    serving (DNS, connect, timeout, 5xx, 404/408/429, a full job queue), as
+    opposed to a rejected query. Works across pyvo versions: classifies by
+    HTTP status, answer text and the underlying ``cause``, not by
+    pyvo-version-specific subclasses."""
     import requests
 
     if isinstance(exc, (requests.exceptions.ConnectionError,
                         requests.exceptions.Timeout,
                         ConnectionError, TimeoutError)):
+        return True
+    if _queue_full(exc):
         return True
     status = _status(exc)
     if status is not None:
@@ -89,6 +116,8 @@ def is_network_error(exc: BaseException) -> bool:
 
 def _short(exc: BaseException) -> str:
     status = _status(exc)
+    if _queue_full(exc):
+        return f"HTTP {status} (job queue full)" if status else "job queue full"
     if status == 429:
         return "HTTP 429 (rate limited)"
     if status is not None:
