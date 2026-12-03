@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Bundle, Curve, aperture_mask, instrumental_target, \
-    make_control
+from .base import Bundle, Curve, aperture_mask, control_on_zp, \
+    instrumental_target, make_control
 
 
 def solve(bundle: Bundle) -> Curve:
@@ -36,8 +36,8 @@ def solve(bundle: Bundle) -> Curve:
         flux_rel = 10 ** (-0.4 * mag)
 
     control = None
-    if bundle.control and "m_inst" in bundle.control:
-        cmag = np.asarray(bundle.control["m_inst"], dtype=float) + bundle.zp[ap]
+    cmag = control_on_zp(bundle, ap)
+    if cmag is not None:
         control = make_control(cmag, np.isfinite(cmag),
                                {**bundle.control, "catalog_mag": float("nan")})
 

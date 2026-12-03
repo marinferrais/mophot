@@ -264,7 +264,8 @@ thresholds come from `[ingest] max_airmass` / `max_fwhm_factor` (0 = off);
 `LOW_SNR`/`POOR_ZP` from `[lightcurve] snr_min` / `max_zp_err`.
 
 Each target also gets a **control star** — a comparison of similar
-brightness reduced exactly like the target (`lightcurves/<slug>.control.ecsv`).
+brightness reduced exactly like the target (`lightcurves/<slug>.control.ecsv`):
+measured in the target's aperture and given that aperture's zero point.
 For catalog methods its residual vs the catalog magnitude reports accuracy;
 for relative methods its rms reports repeatability.
 

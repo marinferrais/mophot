@@ -5,6 +5,21 @@ pipeline as it is. Releases get a version heading when one is cut.
 
 ## Unreleased — Vizier mirror fallback, honest network errors
 
+- **The control star's residual mixed two apertures (fix; QC only).**
+  Calibrate stored the control star's series in the reference aperture
+  (nearest 1.5 FWHM), and the `zeropoint` / `broeg_zp` solvers gave it the
+  zero point of the *target's* best aperture. Zero points are per aperture,
+  so `control_residual_mmag` read the aperture correction between the two:
+  up to -0.56 mag on the 19 2P TRAPPIST nights of 2026-10/12 (target
+  aperture 3-6 px), where 17 nights are within 60 mmag with matching
+  apertures; the rms picked up its seeing dependence (153 mmag on TN
+  2026-11-13), and `selfcal`'s rms likewise. `calib/control.ecsv` now carries the control
+  in every aperture (`m_inst_ap`; `m_inst` stays the reference one) and
+  every solver measures it in the target's aperture. Target lightcurves are
+  unchanged. Re-running `lightcurve` on an older run gives the
+  reference-aperture residual (paired with its own zero point); `--from
+  calibrate` gives the target-aperture one.
+
 - **Gaia-synth kept the wrong stars (fix; changes calibrations).** The
   Gaia DR3 synthetic photometry `*Flag` is 1 when a star's G and BP-RP lie
   in the validated standardisation range and 0 when its magnitude is an

@@ -211,6 +211,15 @@ def run(ctx: Context) -> dict:
             cidx = np.array([order[f] for f in crows["file"]], dtype=int)
             series[cidx] = np.asarray(crows["m_inst"], dtype=float)
             control["m_inst"] = series
+            # every aperture, so the solver can measure the control in the
+            # target's; calib/control.ecsv written before this column has
+            # only m_inst (see solvers.base.control_on_zp)
+            if "m_inst_ap" in crows.colnames:
+                per_ap = np.asarray(crows["m_inst_ap"], dtype=float)
+                if per_ap.ndim == 2 and per_ap.shape[1] == n_ap:
+                    ladder = np.full((n_ap, n_time), np.nan)
+                    ladder[:, cidx] = per_ap.T
+                    control["m_inst_ap"] = ladder
 
         bundle = Bundle(
             jd=jd, fwhm=fwhm, airmass=airmass, exptime=exptime,
