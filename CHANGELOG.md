@@ -3,8 +3,11 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## Unreleased — Vizier mirror fallback, honest network errors
+## v0.2.0 (2026-12-03) — Vizier mirror fallback, Gaia archives, control-star fix
 
+- **photsuite-core 0.2.0.** The git dependency is pinned to `v0.2.0` (site
+  coordinates in the registry), the release phot_lightcurves needs: both
+  packages in one environment must name the same tag.
 - **The control star's residual mixed two apertures (fix; QC only).**
   Calibrate stored the control star's series in the reference aperture
   (nearest 1.5 FWHM), and the `zeropoint` / `broeg_zp` solvers gave it the
