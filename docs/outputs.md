@@ -22,6 +22,7 @@ work/
 │   ├── zeropoints.ecsv   # per-frame zero points (or ubercal terms)
 │   ├── comps.ecsv        # comparison/calibrator star census
 │   ├── catalog.ecsv      # the reference catalog actually used
+│   ├── control.ecsv      # control star per target and frame, every aperture
 │   └── cache/            # Horizons / catalog / SkyBoT / VSX query caches
 ├── lightcurves/
 │   ├── <slug>.ecsv       # THE product of record, one per target
@@ -116,7 +117,8 @@ One row per usable point:
 
 Table metadata records the target, origin, observatory, method, catalog,
 band, the night's scatter in mmag, and the red-noise `beta`. The control
-star's curve sits next to it (`<slug>.control.ecsv`): for catalog methods
+star's curve sits next to it (`<slug>.control.ecsv`), measured in the
+target's aperture with that aperture's zero point: for catalog methods
 its residual against the catalog magnitude measures *accuracy*; for
 relative methods its rms measures *repeatability*.
 

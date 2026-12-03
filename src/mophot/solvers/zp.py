@@ -18,7 +18,7 @@ from __future__ import annotations
 import numpy as np
 
 from .base import Bundle, Curve, aperture_mask, best_by_scatter, \
-    instrumental_target, make_control
+    control_on_zp, instrumental_target, make_control
 from .broeg import solve as broeg_solve
 
 
@@ -31,12 +31,13 @@ def _apply_zp(bundle: Bundle, m_inst):
 
 
 def _control_calibrated(bundle: Bundle, best):
-    """Control star reduced with the same per-frame zero point as the target
-    (its colour term is not re-applied — the calibrate step selects controls
-    near the target's brightness, where the residual colour bias is small)."""
-    if not bundle.control or "m_inst" not in bundle.control:
+    """Control star measured in the target's aperture and reduced with that
+    aperture's per-frame zero point, like the target (its colour term is not
+    re-applied — the calibrate step selects controls near the target's
+    brightness, where the residual colour bias is small)."""
+    cmag = control_on_zp(bundle, best)
+    if cmag is None:
         return None
-    cmag = np.asarray(bundle.control["m_inst"], dtype=float) + bundle.zp[best]
     return make_control(cmag, np.isfinite(cmag), bundle.control)
 
 

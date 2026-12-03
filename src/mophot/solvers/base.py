@@ -44,7 +44,9 @@ class Bundle:
     params: NoiseParams
     min_aperture_px: float = 0.0
     forced_ap: int | None = None  # comet mode: pin this rung, no scatter search
-    control: dict | None = None   # {matrix_col, m_inst, catalog_mag, kind, ...}
+    # {matrix_col, m_inst (reference aperture), m_inst_ap (n_ap, n_time),
+    #  catalog_mag, kind, ...}
+    control: dict | None = None
 
 
 @dataclass
@@ -111,6 +113,31 @@ def instrumental_target(bundle):
         rel = np.abs(bundle.tgt_err / bundle.tgt_flux)
     err = 1.0857 * np.sqrt(rel ** 2 + bundle.scint[None, :] ** 2)
     return m, err
+
+
+def control_on_zp(bundle, ap):
+    """The control star measured in aperture `ap` plus that aperture's
+    per-frame zero point, (n_time,); None without a control series.
+
+    Zero points are per aperture (catalog minus the comps' instrumental
+    magnitude in that aperture), so a star must get the zero point of the
+    aperture it was measured in: mixing two is off by the aperture correction
+    between them, which varies with the seeing (2P TRAPPIST 2026: up to
+    -0.56 mag between a 3-6 px target aperture and the reference one).
+    Calibrate products written before the per-aperture series ``m_inst_ap``
+    carry only ``m_inst`` (reference aperture), which gets the reference
+    aperture's zero point."""
+    control = bundle.control
+    if not control:
+        return None
+    ladder = control.get("m_inst_ap")
+    if ladder is not None:
+        ladder = np.asarray(ladder, dtype=float)
+        if ladder.ndim == 2 and 0 <= ap < ladder.shape[0]:
+            return ladder[ap] + bundle.zp[ap]
+    if "m_inst" not in control:
+        return None
+    return np.asarray(control["m_inst"], dtype=float) + bundle.zp[bundle.ref_ap]
 
 
 def make_control(mag_series, valid, info, min_used=3):

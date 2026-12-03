@@ -95,6 +95,31 @@ def test_zeropoint_recovers_absolute_magnitudes(night, monkeypatch):
     assert lc.meta["control_rms_mmag"] < 40
 
 
+def test_control_star_measured_in_the_target_aperture(night, monkeypatch):
+    # target pinned to the smallest rung (0.8 FWHM), reference aperture at
+    # 1.5 FWHM: the control must get the small aperture's zero point for the
+    # small-aperture measurement, not the reference one's (before the fix it
+    # read the aperture correction between the two)
+    config, work, truth = night
+    monkeypatch.setattr(calibrate_step, "_fetch_catalog",
+                        lambda ctx, per_frame, band: scene_catalog(truth, ZP_TRUE))
+    assert main(["run", str(config), "--set", "calibrate.method=zeropoint",
+                 "--set", "lightcurve.aperture_arcsec=0.01",
+                 "--from", "calibrate"]) == 0
+    lc, _ = read_curve(work)
+    assert lc.meta["best_aperture"] == 0
+    assert lc.meta["control_kind"] == "catalog"
+    assert abs(lc.meta["control_residual_mmag"]) < 30
+    assert lc.meta["control_rms_mmag"] < 40
+    # calibrate keeps the control in every aperture; m_inst is the reference one
+    ctrl = Table.read(work / "calib/control.ecsv", format="ascii.ecsv")
+    per_ap = np.asarray(ctrl["m_inst_ap"], dtype=float)
+    with np.load(work / "calib/matrix.npz") as npz:
+        ref_ap, n_ap = int(npz["ref_ap"]), npz["zp"].shape[0]
+    assert per_ap.shape == (len(ctrl), n_ap)
+    np.testing.assert_allclose(per_ap[:, ref_ap], np.asarray(ctrl["m_inst"], float))
+
+
 def test_broeg_zp_anchors_the_differential_curve(night, monkeypatch):
     config, work, truth = night
     run_method(config, "broeg_zp", monkeypatch, truth)

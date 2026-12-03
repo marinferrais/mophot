@@ -210,10 +210,11 @@ def _fetch_catalog(ctx, per_frame, band):
 # -- control stars --------------------------------------------------------------
 
 
-def _detection_series(per_frame, radec, tol_arcsec, ref_ap):
-    """One star's per-frame instrumental magnitude by nearest-detection match
-    (drifting regimes, where no dense matrix exists)."""
-    out = np.full(len(per_frame), np.nan)
+def _detection_series(per_frame, radec, tol_arcsec, n_ap):
+    """One star's per-frame instrumental magnitude in every aperture,
+    (n_ap, n_time), by nearest-detection match (drifting regimes, where no
+    dense matrix exists)."""
+    out = np.full((n_ap, len(per_frame)), np.nan)
     for i, det in enumerate(per_frame):
         if len(det["radec"]) == 0:
             continue
@@ -222,7 +223,7 @@ def _detection_series(per_frame, radec, tol_arcsec, ref_ap):
                      (det["radec"][:, 1] - radec[1]) * 3600.0)
         j = int(np.argmin(d))
         if d[j] < tol_arcsec:
-            out[i] = instrumental_mag(det["flux"][j, ref_ap:ref_ap + 1])[0]
+            out[:, i] = instrumental_mag(det["flux"][j, :n_ap])
     return out
 
 
@@ -524,7 +525,7 @@ def run(ctx: Context) -> dict:
                 cand_ok &= np.isfinite(cat_mag_comp)
             k = _closest(med, tmag, cand_ok)
             if k is not None:
-                series = m_comp[k]
+                series = instrumental_mag(matrix[:, kept_ids[k], :])  # (n_ap, t)
                 info = {"comp_id": int(kept_ids[k]), "matrix_col": int(k),
                         "ra": float(comp_radec[kept_ids[k], 0]),
                         "dec": float(comp_radec[kept_ids[k], 1]),
@@ -540,7 +541,7 @@ def run(ctx: Context) -> dict:
             k = _closest(np.asarray(catalog["mag"], float), tmag, cand_ok)
             if k is not None:
                 radec_k = (float(catalog["ra"][k]), float(catalog["dec"][k]))
-                series = _detection_series(per_frame, radec_k, tol_arcsec, ref_ap)
+                series = _detection_series(per_frame, radec_k, tol_arcsec, n_ap)
                 info = {"comp_id": -1, "matrix_col": -1,
                         "ra": radec_k[0], "dec": radec_k[1],
                         "catalog_mag": float(catalog["mag"][k]),
@@ -551,14 +552,19 @@ def run(ctx: Context) -> dict:
             k = _closest(M_chain, tmag, cand_ok)
             if k is not None:
                 radec_k = (float(gradec_c[k, 0]), float(gradec_c[k, 1]))
-                series = _detection_series(per_frame, radec_k, tol_arcsec, ref_ap)
+                series = _detection_series(per_frame, radec_k, tol_arcsec, n_ap)
                 info = {"comp_id": -1, "matrix_col": -1,
                         "ra": radec_k[0], "dec": radec_k[1],
                         "catalog_mag": float("nan"), "kind": "relative"}
         if info is not None:
             control_meta[slug] = info
-            control_rows += [{"target": slug, "file": f, "m_inst": float(m)}
-                             for f, m in zip(files, series)]
+            # m_inst: the reference aperture (brightness match, humans);
+            # m_inst_ap: every aperture, so the lightcurve step measures the
+            # control in the target's aperture (zero points are per aperture)
+            control_rows += [{"target": slug, "file": f,
+                              "m_inst": float(series[ref_ap, i]),
+                              "m_inst_ap": np.asarray(series[:, i], dtype=float)}
+                             for i, f in enumerate(files)]
     ctx.store.set_manifest_key("control", control_meta)
     control_table = (Table(rows=control_rows) if control_rows
                      else Table(names=("target", "file", "m_inst"),
