@@ -22,7 +22,7 @@ dependencies = [
     # rocks naming, logging building blocks. A git dependency pinned to a
     # release tag so a plain `pip install git+<this repo>` resolves it too;
     # [tool.uv.sources] below overrides to the local checkout for development.
-    "photsuite-core @ git+https://github.com/marinferrais/photsuite_core.git@v0.1.0",
+    "photsuite-core @ git+https://github.com/marinferrais/photsuite_core.git@v0.2.0",
     "reproject>=0.13",
     "photutils>=1.10",
 ]
