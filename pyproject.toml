@@ -13,7 +13,10 @@ requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
     "numpy>=1.26",
-    "astropy>=6.0",
+    # 7.2: older astropy fails to import with numpy >= 2.4 (np.in1d removed),
+    # and pip keeps an installed astropy that meets the floor when it
+    # upgrades numpy for photutils & co.
+    "astropy>=7.2",
     "astroquery>=0.4.7",
     "scipy>=1.11",
     "eloy>=0.0.11b0",
