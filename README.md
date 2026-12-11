@@ -30,27 +30,51 @@ real nights.
 
 ## Installation
 
-Requires Python ≥ 3.11.
+Requires Python ≥ 3.11. The recommended way is [uv](https://docs.astral.sh/uv/):
+it installs mophot with its optional extra as an isolated tool, in an
+environment of its own, so it cannot change the packages of an existing Python
+install (Anaconda, a project venv), and puts the `mophot` command on your PATH.
 
 ```bash
-pip install git+https://github.com/marinferrais/mophot.git
+# once, if uv is missing (Windows: https://docs.astral.sh/uv/getting-started/installation/);
+# then open a new shell
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+uv tool install --no-sources "mophot[rocks] @ git+https://github.com/marinferrais/mophot.git"
+mophot --version
 ```
 
-This pulls the shared suite core (`photsuite-core`) from GitHub automatically
-and puts the `mophot` command on your PATH. To install it as an isolated tool
-available everywhere, use [uv](https://docs.astral.sh/uv/). `--no-sources`
-tells uv to ignore the repo's dev-only `[tool.uv.sources]` override and pull
-`photsuite-core` from GitHub:
+`--no-sources` tells uv to ignore the repo's dev-only `[tool.uv.sources]`
+override and pull the shared suite core (`photsuite-core`) from GitHub. The
+`rocks` extra gives nicer asteroid-name resolution in the track step.
+
+### Updating
 
 ```bash
-uv tool install --no-sources git+https://github.com/marinferrais/mophot.git
+uv tool upgrade mophot       # or: uv tool upgrade --all
 ```
 
-Nicer asteroid-name resolution is an optional extra:
+uv remembers the URL, the extra and `--no-sources`: it fetches the latest
+`main` and updates the dependencies with it (photsuite-core included), or
+prints "Nothing to upgrade". To stay on a release, install from its tag
+(`...mophot.git@v0.2.0`): `uv tool upgrade` then keeps that tag, and running
+`uv tool install` again with another tag switches to it. `uv tool list` shows
+what is installed.
+
+### With pip
+
+To use mophot inside an existing environment instead:
 
 ```bash
 pip install "mophot[rocks] @ git+https://github.com/marinferrais/mophot.git"
 ```
+
+pip upgrades what mophot needs in that environment (numpy 2, …) but keeps the
+packages that still meet the requirements. In an Anaconda base with astropy
+older than 7.2 this breaks astropy's import (`module 'numpy' has no attribute
+'in1d'`); `pip install "astropy>=7.2,<8"` repairs it. Install mophot one way
+only: a pip copy in Anaconda's `bin`, usually first in PATH, hides the uv tool
+(`which -a mophot` lists both).
 
 ### Development
 
