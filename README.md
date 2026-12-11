@@ -69,11 +69,9 @@ To use mophot inside an existing environment instead:
 pip install "mophot[rocks] @ git+https://github.com/marinferrais/mophot.git"
 ```
 
-pip upgrades what mophot needs in that environment (numpy 2, …) but keeps the
-packages that still meet the requirements. In an Anaconda base with astropy
-older than 7.2 this breaks astropy's import (`module 'numpy' has no attribute
-'in1d'`); `pip install "astropy>=7.2,<8"` repairs it. Install mophot one way
-only: a pip copy in Anaconda's `bin`, usually first in PATH, hides the uv tool
+pip upgrades what mophot needs in that environment (numpy 2, astropy 7.2, …),
+which can affect the other packages there, Anaconda's in particular. Install
+mophot one way only: a pip copy in Anaconda's `bin`, usually first in PATH, hides the uv tool
 (`which -a mophot` lists both).
 
 ### Development

@@ -3,6 +3,17 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
+## 2026-12-11 — astropy ≥ 7.2
+
+- **astropy 7.2 or newer is required (was 6.0).** numpy 2.4 removed
+  `np.in1d`, which every astropy before 7.2 uses at import. A `pip install`
+  of mophot into an environment with numpy 1.x and astropy 7.0/7.1 (an
+  Anaconda base) upgraded numpy to the latest 2.x for photutils & co. but
+  kept astropy, so `mophot --version` died with `module 'numpy' has no
+  attribute 'in1d'`. pip now upgrades astropy too; an environment already
+  in that state is repaired by `pip install "astropy>=7.2,<8"` (twirl, via
+  eloy, wants astropy < 8). The lock file already had 7.2.2.
+
 ## v0.2.0 (2026-12-03) — Vizier mirror fallback, Gaia archives, control-star fix
 
 - **photsuite-core 0.2.0.** The git dependency is pinned to `v0.2.0` (site

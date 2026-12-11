@@ -1360,7 +1360,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "astropy", specifier = ">=6.0" },
+    { name = "astropy", specifier = ">=7.2" },
     { name = "astroquery", specifier = ">=0.4.7" },
     { name = "eloy", specifier = ">=0.0.11b0" },
     { name = "matplotlib", specifier = ">=3.7" },
