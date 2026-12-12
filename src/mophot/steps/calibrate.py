@@ -33,6 +33,7 @@ from astropy.table import Table
 
 from .. import tap, vizier
 from ..calib import catalogs as cat_mod
+from ..calib import wcs_check
 from ..calib.ensemble import (assemble_matrix, cull_blends, fill_gaps,
                               frame_fraction, match_frames_to_master)
 from ..calib.ubercal import chain_detections, ubercal_fixed, ubercal_solve
@@ -58,6 +59,8 @@ DETECTOR_FULL_SCALE = 65535.0  # 16-bit full well; [calibrate] saturation overri
 SAT_PEAK_FRAC = 0.8          # exclude stars peaking above this x full scale
 MIN_SEPARATION_PX = 20.0     # blend guard between master-list stars
 MATCH_PX = 2.5               # cross-frame / catalog match tolerance (pixels)
+WCS_SEARCH_FOV_FRAC = 0.15   # WCS check: offsets up to this x the FOV are found
+WCS_SEARCH_PX = 300.0        # ... or up to this when the FOV is unknown
 VARIABILITY_MAX = 2.0        # comps with a higher index are rejected
 MIN_COMPS = 2
 KAPPA = 3.0                  # ZP calibrator sigma-clip
@@ -285,6 +288,9 @@ def run(ctx: Context) -> dict:
     regime = ("drifting" if min(fov) and drift > DRIFT_FOV_FRAC * min(fov)
               else "tracked")
     log.info("regime: %s (field drift %.1f px, FOV %s)", regime, drift, fov)
+    search_arcsec = ((WCS_SEARCH_FOV_FRAC * min(fov)) if min(fov)
+                     else WCS_SEARCH_PX) * (tol_arcsec / MATCH_PX)
+    wcs_notes = {}          # what the WCS checks found, for the errors below
     if regime == "drifting" and method in ("broeg", "broeg_zp"):
         raise StepError(
             f"method {method!r} needs a common-star ensemble but the field "
@@ -325,6 +331,23 @@ def run(ctx: Context) -> dict:
         log.info("reference frame %s: %d master stars, %d seen in >= %.0f%% "
                  "of frames", files[ref], len(master_ids), int(dense.sum()),
                  100.0 * cfg.min_comp_frames_frac)
+        # stars are matched by RA/Dec: frames whose WCS disagree share none
+        found = wcs_check.summarize(wcs_check.frame_offsets(
+            per_frame, wcs_check.brightest_first(ref_det["radec"],
+                                                 ref_det["flux"], ref_ap),
+            tol_arcsec, search_arcsec, ref_ap=ref_ap, skip=ref), tol_arcsec,
+            jds)
+        if found:
+            log.warning(
+                "The frames' WCS disagree with the reference frame's %s, %s: "
+                "%s. Stars are matched across frames within %.1f\", so only "
+                "%d of %d master stars are seen in >= %.0f%% of frames. "
+                "Re-plate-solve the frames", found["where"], found["by"],
+                found["gain"], tol_arcsec, int(dense.sum()), len(master_ids),
+                100.0 * cfg.min_comp_frames_frac)
+            wcs_notes["frames"] = (
+                f"the frames' WCS disagree {found['where']}, {found['by']} — "
+                f"re-plate-solve the frames (details in the warning above)")
 
         # saturation + vignetting guards, both over the whole night:
         # the NIGHT-max peak (a star can saturate only in the best-seeing
@@ -372,7 +395,8 @@ def run(ctx: Context) -> dict:
                          int(variable.sum()), VARIABILITY_MAX)
         if method != "zeropoint" and int(kept.sum()) < MIN_COMPS:
             raise StepError(f"only {int(kept.sum())} usable comparison stars — "
-                            "field too sparse for the ensemble")
+                            + wcs_notes.get("frames",
+                                            "field too sparse for the ensemble"))
 
     # ---- catalog ------------------------------------------------------------
     catalog = None
@@ -387,6 +411,8 @@ def run(ctx: Context) -> dict:
                 f"{band!r} — check [calibrate] catalog / network / cache")
         log.info("catalog: %s, %d stars (%s)", catalog.meta.get("catalog", "?"),
                  len(catalog), band)
+        _check_catalog_wcs(catalog, per_frame, tol_arcsec, search_arcsec,
+                           ref_ap, jds, wcs_notes)
         if regime == "tracked" and int(kept.sum()):
             comps_sky_pos = SkyCoord(comp_radec[kept][:, 0] * u.deg,
                                      comp_radec[kept][:, 1] * u.deg)
@@ -400,6 +426,7 @@ def run(ctx: Context) -> dict:
                 cat_color_comp[ok] = np.asarray(catalog["color"], float)[idx[ok]]
             log.info("%d/%d comps carry a catalog magnitude",
                      int(ok.sum()), int(kept.sum()))
+    n_cat_comps = int(np.isfinite(cat_mag_comp).sum())
 
     # ---- zero points ---------------------------------------------------------
     zp = np.full((n_ap, n_time), np.nan)
@@ -506,8 +533,17 @@ def run(ctx: Context) -> dict:
                           M_chain)
 
     if method in ("broeg_zp", "zeropoint") and np.isfinite(zp[ref_ap]).sum() < 2:
-        raise StepError("zero-point fit failed on (almost) every frame — "
-                        "too few catalog matches?")
+        why = wcs_notes.get("catalog") or wcs_notes.get("frames")
+        if why is None:
+            have = (f"{n_cat_comps}/{int(kept.sum())} comps carry a catalog "
+                    f"magnitude, " if regime == "tracked" else "")
+            agrees = (f"; the WCS agrees with the catalog to "
+                      f"{wcs_notes['catalog_offset_arcsec']:.1f}\""
+                      if "catalog_offset_arcsec" in wcs_notes else "")
+            why = (f"too few catalog matches ({have}>= {MIN_ZP_STARS} per "
+                   f"frame needed{agrees}) — force a denser [calibrate] "
+                   f"catalog, or use a relative method (broeg, selfcal)")
+        raise StepError("zero-point fit failed on (almost) every frame: " + why)
 
     # ---- control star per target -------------------------------------
     cfg_hash = config_hash(ctx.config, SECTIONS)
@@ -685,12 +721,54 @@ def run(ctx: Context) -> dict:
     }
     if method in ("broeg_zp", "zeropoint"):
         metrics["catalog"] = str(catalog.meta.get("catalog", "?"))
+        if "catalog_offset_arcsec" in wcs_notes:
+            metrics["wcs_catalog_offset_arcsec"] = wcs_notes["catalog_offset_arcsec"]
         metrics["median_zp_err"] = round(float(np.nanmedian(zp_err[ref_ap])), 4)
         if cfg.color_term:
             metrics["color_coeff"] = round(float(color_coeff[ref_ap]), 4)
     if regime == "tracked":
         metrics["n_variable_rejected"] = int((reasons == "variable").sum())
     return metrics
+
+
+def _check_catalog_wcs(catalog, per_frame, tol_arcsec, search_arcsec, ref_ap,
+                       jds, notes):
+    """Measure every frame's WCS offset to the reference catalog; log the
+    median, and put a description in ``notes["catalog"]`` (and warn) when
+    frames are off by more than the match tolerance."""
+    order = np.argsort(np.asarray(catalog["mag"], float), kind="stable")
+    cat_radec = np.column_stack([np.asarray(catalog["ra"], float),
+                                 np.asarray(catalog["dec"], float)])[order]
+    offsets = wcs_check.frame_offsets(per_frame, cat_radec, tol_arcsec,
+                                      search_arcsec, ref_ap=ref_ap)
+    med = wcs_check.median_offset(offsets)
+    if med is None:
+        return
+    notes["catalog_offset_arcsec"] = round(med[0], 2)
+    log.info("WCS vs catalog: median offset %.2f\" (%+.1f, %+.1f px) over %d "
+             "frames", med[0], med[1][0], med[1][1], med[2])
+    found = wcs_check.summarize(offsets, tol_arcsec, jds)
+    if not found:
+        return
+    name = catalog.meta.get("catalog", "reference")
+    text = (f"The frames' WCS is off from the {name} catalog {found['where']}, "
+            f"{found['by']}: {found['gain']}. Stars are matched within "
+            f"{tol_arcsec:.1f}\", so they get no catalog magnitude, and the "
+            f"target aperture, placed through the same WCS, misses the target "
+            f"by as much.")
+    if found["turn_ut"]:
+        text += (f" The offset turns around on the sky at {found['turn_ut']} "
+                 f"UT: a meridian flip turns one pixel error into opposite sky "
+                 f"offsets.")
+    text += " Re-plate-solve the frames"
+    if found["crpix"] is not None:
+        text += ("; an offset equal to the overscan trim means they were "
+                 "trimmed without shifting CRPIX (phot_calib did that before "
+                 "2026-07-12)")
+    log.warning("%s", text)
+    notes["catalog"] = (f"the frames' WCS is off from the {name} catalog "
+                        f"{found['by']} — re-plate-solve the frames (details "
+                        f"in the warning above)")
 
 
 def _kept_value(kept_array, kept_mask, master_index):

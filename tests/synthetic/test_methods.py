@@ -8,6 +8,7 @@ zero point 25.0), so absolute recovery is asserted offline.
 from __future__ import annotations
 
 import json
+import re
 
 import numpy as np
 import pytest
@@ -207,3 +208,26 @@ def test_exports_are_written_and_parse(night):
         assert npz["time"].shape == (12,)
         assert npz["binned_time"].size >= 1
         assert int(npz["best_aperture"]) >= 0
+
+
+def test_wcs_offset_from_the_catalog_is_named(night, monkeypatch):
+    # every frame's WCS 12" off the catalog (> the 2.5 px match tolerance):
+    # calibrate must say so, in pixels, instead of "too few catalog matches?"
+    config, work, truth = night
+
+    def shifted(ctx, per_frame, band):
+        cat = scene_catalog(truth, ZP_TRUE)
+        cat["dec"] = cat["dec"] + 12.0 / 3600.0
+        return cat
+
+    monkeypatch.setattr(calibrate_step, "_fetch_catalog", shifted)
+    assert main(["run", str(config), "--set", "calibrate.method=broeg_zp",
+                 "--from", "calibrate"]) == 1
+    log = (work / "mophot.log").read_text()
+    run_log = log[log.rindex("==== calibrate"):]
+    assert "The frames' WCS is off from the SyntheticTruth catalog in 12/12" in run_log
+    assert "as if CRPIX were off by (+0.0, +12.0) px" in run_log
+    assert re.search("zero-point fit failed on \\(almost\\) every frame: the "
+                     "frames' WCS is off from the SyntheticTruth catalog by "
+                     "1[12]\\.[0-9]", run_log)
+    assert "too few catalog matches" not in run_log

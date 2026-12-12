@@ -166,6 +166,17 @@ filling the few gaps (each with the star's median flux scaled by that
 frame's transparency, so the ensemble is not biased) rescues those fields.
 Stars below the fraction are dropped with `drop_reason = "few_frames"`.
 
+Calibrate matches stars by RA/Dec within 2.5 px, across frames and to the
+catalog, so it also checks the frames' WCS: every pair of bright stars
+within ~15% of the field votes for its position difference, and a
+coherent offset shows up far above chance. The log always gives the
+median offset to the catalog (`WCS vs catalog: median offset 0.25"`, also
+the `wcs_catalog_offset_arcsec` metric; a few tenths of an arcsecond is
+normal). Frames off by more than the tolerance get a warning with the
+offset in arcseconds and in pixels, which is the CRPIX error that would
+produce it, and the calibrate errors then name it instead of blaming the
+field or the catalog.
+
 ## Comet and extended-source photometry
 
 A star (or a bare asteroid nucleus) is a point source, so the default
@@ -390,6 +401,14 @@ run-config defaults per instrument.
   registry override.
 - *"no reference catalog with >= 3 stars"* — check the band (filter→band
   mapping), force a denser catalog, or use a relative method.
+- *"the frames' WCS is off from the … catalog by 18.8-19.0", as if CRPIX
+  were off by (+16.1, +23.9) px"* or *"the frames' WCS disagree"* — the
+  frames' astrometry is wrong, so stars cannot be matched (and the target
+  aperture misses the target too). Re-plate-solve the frames. A pixel
+  offset equal to the overscan trim means the frames were trimmed without
+  shifting CRPIX, as phot_calib did before 2026-07-12: re-reduce them with
+  a current phot_calib. When the sky offset turns around during the night,
+  a meridian flip turned that one pixel error into opposite sky offsets.
 - *"method 'broeg' needs a common-star ensemble but the field drifts"* —
   non-sidereal night: use `zeropoint` or `selfcal`.
 - *"median footprint overlap is N frame(s) < [subtract] min_dwell"* — the
