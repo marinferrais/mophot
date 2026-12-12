@@ -3,6 +3,27 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
+## Unreleased — calibrate names a wrong WCS
+
+- **Calibrate checks the frames' WCS and says when it is wrong.** Stars
+  are matched by RA/Dec within 2.5 px, so frames whose WCS is off by more
+  than that lose their comparison stars and catalog magnitudes, and the
+  target aperture, placed through the same WCS, misses the target.
+  Calibrate then failed with "zero-point fit failed on (almost) every
+  frame — too few catalog matches?" or "only N usable comparison stars —
+  field too sparse", which pointed elsewhere. A new `calib/wcs_check.py`
+  measures each frame's offset to the catalog and to the reference frame
+  (pairs of bright stars vote for their position difference). The log
+  always gives the median catalog offset (and the metric
+  `wcs_catalog_offset_arcsec`). An offset beyond the tolerance gets a
+  warning in arcseconds and pixels (the equivalent CRPIX error), with a
+  note when it turns around on the sky (a meridian flip), and the errors
+  name it. The case that prompted this: a TRAPPIST-South night reduced
+  with phot_calib before 2026-07-12, which trimmed the overscan without
+  shifting PinPoint's CRPIX. Every frame was 19" off Gaia,
+  as if CRPIX were off by (+16.1, +23.9) px for a trim of (16, 24), and the
+  meridian flip put the two halves of the night 38" apart.
+
 ## 2026-12-11 — astropy ≥ 7.2
 
 - **astropy 7.2 or newer is required (was 6.0).** numpy 2.4 removed
