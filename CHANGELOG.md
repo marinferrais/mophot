@@ -3,7 +3,7 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## Unreleased — calibrate names a wrong WCS
+## Unreleased — calibrate names a wrong WCS; scikit-image notices
 
 - **Calibrate checks the frames' WCS and says when it is wrong.** Stars
   are matched by RA/Dec within 2.5 px, so frames whose WCS is off by more
@@ -23,6 +23,14 @@ pipeline as it is. Releases get a version heading when one is cut.
   shifting PinPoint's CRPIX. Every frame was 19" off Gaia,
   as if CRPIX were off by (+16.1, +23.9) px for a trim of (16, 24), and the
   meridian flip put the two halves of the night 38" apart.
+- **No more scikit-image 0.26 deprecation notices on the console.** mophot
+  read three detection properties by their old names (`major_axis_length`,
+  `minor_axis_length`, `max_intensity`) and now uses the current ones; the
+  values are the same. eloy's own `binary_opening is deprecated` is silenced
+  around its detection call, that message only.
+- **scikit-image is capped below 0.28**, the release that removes
+  `binary_opening`: eloy 0.0.11b0 (the latest) imports it, so mophot would
+  stop starting. Lift the cap once eloy has moved off it.
 
 ## 2026-12-11 — astropy ≥ 7.2
 

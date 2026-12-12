@@ -11,6 +11,7 @@ Pure library: arrays in, arrays out — no file access, no imports from
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -94,6 +95,19 @@ def _finite(data):
     return out
 
 
+def _stars_detection(data, threshold, opening):
+    """eloy's detection without its scikit-image deprecation notice.
+
+    eloy (0.0.11b0) calls ``binary_opening``, deprecated since scikit-image
+    0.26 and removed in 0.28 (capped in pyproject.toml). Only that message is
+    silenced. Calling ``opening`` ourselves is not equivalent: the two differ
+    for even kernels."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*binary_opening.* is deprecated",
+                                category=FutureWarning)
+        return detection.stars_detection(data, threshold=threshold, opening=opening)
+
+
 def detect_sources(data, threshold=DETECTION_THRESHOLD, opening=OPENING):
     """Detect field sources; returns ``(coords, peaks, ellipticity, shape)``.
 
@@ -106,17 +120,17 @@ def detect_sources(data, threshold=DETECTION_THRESHOLD, opening=OPENING):
     pixels cannot suppress detection on an otherwise-usable frame.
     """
     data = _finite(data)
-    regions = detection.stars_detection(data, threshold=threshold, opening=opening)
+    regions = _stars_detection(data, threshold, opening)
     if not regions:
         return np.empty((0, 2)), np.empty(0), np.nan, _EMPTY_SHAPE
     coords = np.array([(r.centroid[1], r.centroid[0]) for r in regions])
-    peaks = np.array([float(getattr(r, "max_intensity", np.nan)) for r in regions])
+    peaks = np.array([float(getattr(r, "intensity_max", np.nan)) for r in regions])
     if not np.isfinite(peaks).all():
         xi = np.clip(np.round(coords[:, 0]).astype(int), 0, data.shape[1] - 1)
         yi = np.clip(np.round(coords[:, 1]).astype(int), 0, data.shape[0] - 1)
         peaks = data[yi, xi].astype(float)
-    ellip = [1.0 - r.minor_axis_length / r.major_axis_length
-             for r in regions if r.major_axis_length > 0]
+    ellip = [1.0 - r.axis_minor_length / r.axis_major_length
+             for r in regions if r.axis_major_length > 0]
     order = np.argsort(peaks)[::-1]
     return (coords[order], peaks[order],
             float(np.median(ellip)) if ellip else np.nan, _field_shape(regions))

@@ -1344,6 +1344,7 @@ dependencies = [
     { name = "photsuite-core" },
     { name = "photutils" },
     { name = "reproject" },
+    { name = "scikit-image" },
     { name = "scipy" },
 ]
 
@@ -1368,6 +1369,7 @@ requires-dist = [
     { name = "photsuite-core", editable = "../photsuite_core" },
     { name = "photutils", specifier = ">=1.10" },
     { name = "reproject", specifier = ">=0.13" },
+    { name = "scikit-image", specifier = ">=0.19,<0.28" },
     { name = "scipy", specifier = ">=1.11" },
     { name = "space-rocks", marker = "extra == 'rocks'", specifier = ">=1.9" },
 ]
