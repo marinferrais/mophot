@@ -20,6 +20,9 @@ dependencies = [
     "astroquery>=0.4.7",
     "scipy>=1.11",
     "eloy>=0.0.11b0",
+    # eloy (0.0.11b0) imports skimage.morphology.binary_opening, which
+    # scikit-image 0.28 removes: lift the cap once eloy has moved off it
+    "scikit-image>=0.19,<0.28",
     "matplotlib>=3.7",
     # shared suite core: registry mechanics + bundled observatories.toml,
     # rocks naming, logging building blocks. A git dependency pinned to a

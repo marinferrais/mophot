@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -185,3 +186,25 @@ def test_masked_annulus_ignores_neighbour():
         data, 40.0, 40.0, 8.0, 16.0, [(52.0, 40.0)], 8.0)
     assert masked == pytest.approx(100.0, abs=1.0)
     assert plain >= masked                      # neighbour inflates the plain median
+
+
+def test_detection_silences_only_the_eloy_deprecation(frame, monkeypatch):
+    """eloy's binary_opening notice (scikit-image >= 0.26) is silenced, any
+    other warning from the detection still shows."""
+    from mophot.phot.detect import detection
+
+    real = detection.stars_detection
+
+    def noisy(*args, **kwargs):
+        warnings.warn("`binary_opening` is deprecated since version 0.26 and will "
+                      "be removed in version 0.28.", FutureWarning, stacklevel=1)
+        warnings.warn("something else", FutureWarning, stacklevel=1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(detection, "stars_detection", noisy)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        coords, *_ = detect_sources(frame[0])
+    assert len(coords)
+    # nothing else either: no deprecated RegionProperties names of our own
+    assert [str(w.message) for w in caught] == ["something else"]
