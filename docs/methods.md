@@ -71,7 +71,15 @@ is then `−2.5 log10(flux) + ZP(frame)`.
 drift: all persistent stars are chained into a network through frame-to-frame
 overlaps, and per-frame magnitude offsets are solved globally (least squares
 on the flux ratios of stars shared between frames). Relative, like `broeg`,
-but without needing any star to be present in *all* frames.
+but without needing any star to be present in *all* frames. Outliers are
+clipped from a robust start (per-star and per-frame medians alternated
+until they settle), and the clipping never cuts the network: where a frame
+shares only two or three stars with the next, those observations are kept.
+When the frames themselves fall into pieces that share no star (a gap
+longer than the field takes to cross the detector), nothing ties the
+pieces' levels together: `selfcal` keeps the largest piece, blanks the
+others, and says so in a warning (metrics `network_pieces`,
+`frames_dropped`).
 
 **Reference catalogs.** Providers (`refcat2`, `gaia`, `apass`, `ps1`,
 `sdss`; `gaia4` on request) are tried in a hierarchy (or forced via
