@@ -276,8 +276,9 @@ def render_movie(out_base, frames, track, lc, comps, control_meta,
         ens_used = [int(per_col[by_file[f]]) if f in by_file else -1
                     for f in files]
 
-    # catalog positions -> per-frame in-FOV count (zeropoint / broeg_zp)
-    zp_method = "zeropoint" in method or "broeg_zp" in method
+    # catalog positions -> per-frame in-FOV count (zeropoint / broeg_zp /
+    # selfcal_zp)
+    zp_method = any(m in method for m in ("zeropoint", "broeg_zp", "selfcal_zp"))
     cat_radec = None
     if zp_method and catalog is not None and len(catalog):
         cat_radec = (np.asarray(catalog["ra"], dtype=float),

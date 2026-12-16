@@ -38,7 +38,7 @@ RED_NOISE_WINDOW_D = 0.05     # detrend window for the Pont beta (days)
 FLAG_BITS = {
     "INVALID": 1, "CONTAMINATED": 2, "LOW_SNR": 4, "HIGH_AIRMASS": 8,
     "BAD_FWHM": 16, "POOR_ZP": 32, "TRAILED": 64, "REFINED_CENTROID": 128,
-    "SUBTRACTED": 256,
+    "SUBTRACTED": 256, "ZP_DISAGREE": 512,
 }
 
 _SOLVERS = {
@@ -46,6 +46,7 @@ _SOLVERS = {
     "broeg_zp": zp_solver.solve_broeg_zp,
     "zeropoint": zp_solver.solve_zeropoint,
     "selfcal": selfcal_solver.solve,
+    "selfcal_zp": selfcal_solver.solve_anchored,
 }
 
 
@@ -88,6 +89,10 @@ def run(ctx: Context) -> dict:
         files = list(npz["files"])
         jd = npz["jd"]
         matrix_method = str(npz["method"])
+        # selfcal_zp: catalog level per frame, and the catalog check
+        anchored = {key: npz[key] for key in ("zp_anchor", "zp_anchor_err",
+                                              "zp_catalog", "zp_catalog_err",
+                                              "n_catalog") if key in npz.files}
     if matrix_method != method:
         raise StepError(f"calib/matrix.npz was built for {matrix_method!r}; "
                         "rerun calibrate")
@@ -230,7 +235,7 @@ def run(ctx: Context) -> dict:
             zp=zp_cube, zp_err=zp_err_cube, color_coeff=color_coeff,
             target_color=target_color, scint=scint, params=params,
             min_aperture_px=cfg.min_aperture_px, control=control,
-            forced_ap=forced_ap,
+            forced_ap=forced_ap, **anchored,
         )
         curve = _SOLVERS[method](bundle)
         clean = np.isfinite(curve.mag) & ~contaminated & valid
@@ -257,6 +262,9 @@ def run(ctx: Context) -> dict:
         with np.errstate(divide="ignore", invalid="ignore"):
             snr = 1.0857 / curve.err_pho
         flags, flag_bits = [], np.zeros(n_time, dtype=int)
+        # selfcal_zp: the frame's catalog and self-calibrated zero points
+        # disagree beyond their noise
+        disagree = curve.extras.get("zp_disagree", np.zeros(n_time, dtype=bool))
         for i in range(n_time):
             f = []
             if not valid[i]:
@@ -281,6 +289,8 @@ def run(ctx: Context) -> dict:
             if curve.calibrated and np.isfinite(curve.err_abs[i]) and \
                     curve.err_abs[i] > cfg.max_zp_err:
                 f.append("POOR_ZP")
+            if disagree[i]:
+                f.append("ZP_DISAGREE")
             if trailed[i]:
                 f.append("TRAILED")
             if refined[i]:
@@ -299,6 +309,11 @@ def run(ctx: Context) -> dict:
             "aperture_fwhm": radii_px[curve.best_ap] / fwhm,
             "aperture_arcsec": radii_px[curve.best_ap] * pixscale,
         })
+        if "zp_check" in curve.extras:
+            # the per-frame catalog zero point in the reported aperture, and
+            # it minus the zero point used (selfcal_zp's check)
+            lc["zp_catalog"] = curve.extras["zp_catalog"]
+            lc["zp_check"] = curve.extras["zp_check"]
         scatter_mmag = round(pp * 1000.0, 2) if np.isfinite(pp) else None
         lc.meta.update({
             "target": target_id, "slug": slug, "origin": origin,
@@ -319,6 +334,8 @@ def run(ctx: Context) -> dict:
             lc.meta["zp_single"] = round(float(curve.extras["zp_single"]), 4)
             lc.meta["zp_single_err"] = round(
                 float(curve.extras["zp_single_err"]), 4)
+        check = _zp_check_summary(curve, clean, jd)
+        lc.meta.update(check)
         if curve.control is not None:
             lc.meta["control_rms_mmag"] = round(curve.control["rms"] * 1000, 2)
             lc.meta["control_residual_mmag"] = round(
@@ -373,9 +390,36 @@ def run(ctx: Context) -> dict:
                  (f", control rms {curve.control['rms'] * 1000:.1f} mmag"
                   if curve.control else ""))
         metrics[f"{slug}_scatter_mmag"] = scatter_mmag
+        for key, value in check.items():
+            metrics[f"{slug}_{key}"] = value
         metrics[f"{slug}_n_points"] = int(clean.sum())
         if curve.control is not None:
             metrics[f"{slug}_control_rms_mmag"] = round(
                 curve.control["rms"] * 1000, 2)
 
     return metrics
+
+
+def _zp_check_summary(curve, clean, jd):
+    """``selfcal_zp``: how the per-frame catalog zero point compares with the
+    one used, over the clean points — the median and rms of their difference
+    (mmag), its trend over the night (mmag/h), its correlation with the
+    target's curve (a zero-point error the curve would carry), and the
+    number of ZP_DISAGREE points. Empty for the other methods."""
+    if "zp_check" not in curve.extras:
+        return {}
+    d = np.asarray(curve.extras["zp_check"], dtype=float)
+    sel = clean & np.isfinite(d)
+    out = {"zp_check_n_disagree": int((curve.extras["zp_disagree"] & clean).sum())}
+    if int(sel.sum()) < 3:
+        return out
+    hours = (np.asarray(jd, dtype=float)[sel] - float(jd[sel][0])) * 24.0
+    out["zp_check_median_mmag"] = round(1000 * float(np.median(d[sel])), 2)
+    out["zp_check_rms_mmag"] = round(1000 * float(np.sqrt(np.mean(d[sel] ** 2))), 2)
+    if np.ptp(hours) > 0:
+        out["zp_check_trend_mmag_per_h"] = round(
+            1000 * float(np.polyfit(hours, d[sel], 1)[0]), 2)
+    if np.std(curve.mag[sel]) > 0 and np.std(d[sel]) > 0:
+        out["zp_check_corr"] = round(
+            float(np.corrcoef(d[sel], curve.mag[sel])[0, 1]), 3)
+    return out

@@ -5,9 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from mophot.calib.ubercal import (aperture_corrections, chain_detections,
-                                  keep_largest_piece, network_pieces, ubercal_fixed,
-                                  ubercal_solve)
+from mophot.calib.ubercal import (anchor_pieces, aperture_corrections,
+                                  chain_detections, keep_largest_piece,
+                                  network_pieces, ubercal_fixed, ubercal_solve)
 
 
 def test_chain_detections_links_stars_and_isolates_movers():
@@ -208,3 +208,19 @@ def test_aperture_corrections_need_enough_stars():
     assert np.isnan(corr[3, 2]) and np.isfinite(corr[:3, 2]).all()
     # the reference aperture needs no correction, even without stars
     assert (corr[REF] == 0).all() and (err[REF] == 0).all()
+
+
+def test_anchor_pieces_puts_each_piece_on_the_catalog():
+    rng = np.random.default_rng(8)
+    cat = rng.uniform(12.0, 16.0, 30)
+    piece = np.repeat([0, 1, 2], 10)
+    # the relative solution: each piece off the catalog by its own constant
+    M = cat - np.array([25.0, 24.6, 25.3])[piece] + rng.normal(0, 0.01, 30)
+    cat_seen = cat.copy()
+    cat_seen[20:28] = np.nan                     # piece 2: two catalog stars
+    cat_seen[3] += 1.0                           # a wrong catalog magnitude
+    C, C_err, n = anchor_pieces(M, piece, cat_seen)
+    assert n.tolist() == [10, 10, 2]
+    assert C[:2] == pytest.approx([25.0, 24.6], abs=0.01)
+    assert np.isnan(C[2]) and np.isnan(C_err[2])
+    assert (C_err[:2] > 0).all() and (C_err[:2] < 0.01).all()

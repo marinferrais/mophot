@@ -158,6 +158,36 @@ def test_selfcal_recovers_the_relative_curve(night, monkeypatch):
     assert lc.meta["control_rms_mmag"] < 40
 
 
+
+def test_selfcal_zp_anchors_the_self_calibrated_curve(night, monkeypatch):
+    config, work, truth = night
+    run_method(config, "selfcal_zp", monkeypatch, truth)
+    lc, good = read_curve(work)
+    assert lc.meta["method"] == "selfcal_zp/ubercal"
+    assert lc.meta["calibrated"] is True
+
+    recovered = np.asarray(lc["mag"], dtype=float)[good]
+    injected = truth.target_mag_abs(ZP_TRUE)[good]
+    assert float(np.median(recovered - injected)) == pytest.approx(0.0, abs=0.03)
+    assert float(np.std(recovered - injected)) < 0.02
+    # one catalog level for the night, with its error as err_abs
+    err_abs = np.asarray(lc["err_abs"], dtype=float)[good]
+    assert np.isfinite(err_abs).all() and np.ptp(err_abs) == 0
+    assert err_abs[0] == pytest.approx(lc.meta["zp_single_err"], abs=1e-4)
+    # the per-frame catalog zero points agree with the self-calibrated ones
+    check = np.asarray(lc["zp_check"], dtype=float)[good]
+    assert np.isfinite(check).all()
+    assert abs(lc.meta["zp_check_median_mmag"]) < 20
+    assert lc.meta["zp_check_rms_mmag"] < 30
+    assert lc.meta["zp_check_n_disagree"] == 0
+    assert not (np.asarray(lc["flag_bits"], dtype=int) & 512).any()
+    zp = Table.read(work / "calib/zeropoints.ecsv", format="ascii.ecsv")
+    assert {"zp_anchor", "zp_catalog", "n_catalog"} <= set(zp.colnames)
+    # the control star has a catalog magnitude, like zeropoint's
+    assert lc.meta["control_kind"] == "catalog"
+    assert abs(lc.meta["control_residual_mmag"]) < 30
+
+
 def test_broeg_control_star_and_flags(night):
     config, work, truth = night
     # re-run broeg to leave the work dir in the broeg state

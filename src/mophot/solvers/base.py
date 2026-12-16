@@ -44,6 +44,14 @@ class Bundle:
     params: NoiseParams
     min_aperture_px: float = 0.0
     forced_ap: int | None = None  # comet mode: pin this rung, no scatter search
+    # selfcal_zp: the catalog level of each frame's piece of the network and
+    # its error, (n_time,), and the per-frame catalog zero points it is
+    # checked against, (n_ap, n_time) and their calibrator counts (n_time,)
+    zp_anchor: np.ndarray | None = None
+    zp_anchor_err: np.ndarray | None = None
+    zp_catalog: np.ndarray | None = None
+    zp_catalog_err: np.ndarray | None = None
+    n_catalog: np.ndarray | None = None
     # {matrix_col, m_inst (reference aperture), m_inst_ap (n_ap, n_time),
     #  catalog_mag, kind, ...}
     control: dict | None = None

@@ -134,7 +134,7 @@ class PhotometryConfig:
 
 @dataclass
 class CalibrateConfig:
-    method: str = "zeropoint"  # broeg | broeg_zp | zeropoint | selfcal
+    method: str = "zeropoint"  # broeg | broeg_zp | zeropoint | selfcal | selfcal_zp
     catalog: str = ""          # force one catalog (else hierarchy)
     color_term: bool = False
     solar_colors: bool = False
@@ -558,7 +558,7 @@ id = ""                    # default: OBJECT header
 # n_jobs = 1
 
 [calibrate]
-# method = "zeropoint"     # broeg | broeg_zp | zeropoint | selfcal
+# method = "zeropoint"     # broeg | broeg_zp | zeropoint | selfcal | selfcal_zp
 # catalog = ""             # force one catalog (else hierarchy)
 # color_term = false
 # solar_colors = false

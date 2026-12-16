@@ -87,6 +87,27 @@ Like `zeropoint`, the reported aperture is the one with the lowest
 point-to-point scatter, or the pinned one in comet mode, and the
 correction's error adds to the point's photometric error.
 
+**`selfcal_zp` — ubercal on a catalog level.** The `selfcal` solution
+fixes each piece of the network by its mean zero point, so its star
+magnitudes `M_star` are off the catalog by one constant per piece. That
+constant is `C = median(cat − M_star)` over the piece's stars that have a
+catalog magnitude (tracked: the comps; drifting: the chained stars,
+matched within the cross-match tolerance), and its error the standard
+error of that median, `1.2533 · NMAD / √N` — the catalog errors, colour
+terms and flat-field pattern all show in the spread. The target is
+`m_inst − ZP_frame + C` (plus the aperture correction), and `err_abs` is the
+error of `C`. Pieces with fewer than 3 catalog stars are blanked with a
+warning; the others are each anchored, so a gap no longer costs frames.
+The per-frame catalog zero points are fitted as for `zeropoint` and kept
+as a check, `zp_check = zp_catalog − zp`: the self-calibration is blind to
+a flat-field gradient along the drift (it turns into a trend with the
+number of field crossings), the catalog fit to nothing of the kind but
+noisy with few stars, so where they part, one of them is wrong. A frame is
+flagged `ZP_DISAGREE` when `zp_check` is off its night median by more than
+4 sigma, sigma being the catalog fit's `zp_err/√N` (that `zp_err` is the
+stars' scatter, Mommert 2017) and the aperture correction's error in
+quadrature.
+
 **Reference catalogs.** Providers (`refcat2`, `gaia`, `apass`, `ps1`,
 `sdss`; `gaia4` on request) are tried in a hierarchy (or forced via
 `catalog`); magnitudes are transformed to the observed band with standard
@@ -99,7 +120,7 @@ on disk, so re-runs are offline.
 **Field regimes.** The pipeline detects from the WCS drift whether the mount
 tracked the stars (*tracked*: a fixed star list is matched through every
 frame) or the target (*drifting*: each frame's detections are matched to the
-catalog directly, or chained for `selfcal`). `broeg`/`broeg_zp` need common
+catalog directly, or chained for `selfcal`/`selfcal_zp`). `broeg`/`broeg_zp` need common
 stars and refuse a drifting field loudly.
 
 ## Matched-filter photometry for trails

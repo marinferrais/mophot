@@ -4,8 +4,9 @@ Moving-object photometry: a step-based, resumable, fully logged lightcurve
 pipeline for asteroids, comets and (as a by-product) fixed targets such as
 variable stars.
 
-The single-night pipeline is feature-complete: multi-target runs; four
-calibration methods — `broeg`, `broeg_zp`, `zeropoint`, `selfcal` — on both
+The single-night pipeline is feature-complete: multi-target runs; five
+calibration methods — `broeg`, `broeg_zp`, `zeropoint`, `selfcal`,
+`selfcal_zp` — on both
 tracked and drifting fields; catalog calibration with on-disk query caches;
 control-star QC and a full per-point flag set; per-target exports (`.rst`,
 ALCDEF v2, `.npz`), diagnostic plots and a frame-by-frame movie; automatic
