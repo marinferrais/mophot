@@ -36,8 +36,8 @@ from ..calib import catalogs as cat_mod
 from ..calib import wcs_check
 from ..calib.ensemble import (assemble_matrix, cull_blends, fill_gaps,
                               frame_fraction, match_frames_to_master)
-from ..calib.ubercal import (chain_detections, keep_largest_piece, ubercal_fixed,
-                             ubercal_solve)
+from ..calib.ubercal import (aperture_corrections, chain_detections,
+                             keep_largest_piece, ubercal_fixed, ubercal_solve)
 from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
                                zeropoints_matrix)
 from ..config import config_hash
@@ -470,11 +470,14 @@ def run(ctx: Context) -> dict:
     elif method == "selfcal":
         if regime == "tracked":
             comp_flux_kept = matrix[:, kept, :]
-            m_inst = instrumental_mag(comp_flux_kept)[ref_ap].T   # (t, star)
+            m_all = instrumental_mag(comp_flux_kept)      # (ap, star, t)
+            m_inst = m_all[ref_ap].T                      # (t, star)
             m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px,
                            fwhm, params, comp_trail)[ref_ap].T
             _M, zp_frame, n_used, frame_piece, _ = ubercal_fixed(
                 m_inst, m_err, np.isfinite(m_inst), return_pieces=True)
+            obs_t, obs_s = np.nonzero(np.isfinite(m_inst))
+            obs_frame, obs_m_ap = obs_t, m_all[:, obs_s, obs_t].T
         else:
             use = [~p["near_target"] & ~p["near_edge"] & (p["peak"] <= sat_cut)
                    & (_edge_dist(p["xy"], fov[0], fov[1]) >= edge_px
@@ -496,7 +499,7 @@ def run(ctx: Context) -> dict:
                     f">= {MIN_CHAIN_FRAMES} frames; cannot solve the ubercal")
             log.info("chained %d detections into %d persistent stars",
                      n_glob, n_star)
-            f_rows, s_rows, m_vals, w_vals = [], [], [], []
+            f_rows, s_rows, m_vals, w_vals, m_ap_rows = [], [], [], [], []
             n_pix_ref = np.pi * radii_px[ref_ap] ** 2
             r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
             n_ann = np.maximum(
@@ -520,12 +523,15 @@ def run(ctx: Context) -> dict:
                 s_rows.append(gid[sel][ok])
                 m_vals.append(minst[ok])
                 w_vals.append(1.0 / merr[ok])
+                m_ap_rows.append(instrumental_mag(det_flux[i][sel][ok, :n_ap]))
             M_chain, zp_frame, keep_obs, frame_piece, _ = ubercal_solve(
                 np.concatenate(f_rows), np.concatenate(s_rows),
                 np.concatenate(m_vals), np.concatenate(w_vals),
                 n_star, n_time, return_pieces=True)
             n_used = np.bincount(np.concatenate(f_rows)[keep_obs],
                                  minlength=n_time)
+            obs_frame = np.concatenate(f_rows)[keep_obs]
+            obs_m_ap = np.concatenate(m_ap_rows)[keep_obs]
             chain_info = ("chained", counts[keep_chain], gradec[keep_chain],
                           M_chain)
         n_pieces = int(frame_piece.max()) + 1
@@ -541,8 +547,18 @@ def run(ctx: Context) -> dict:
                 n_pieces, int((frame_piece == 0).sum()),
                 _ut_span(jds[frame_piece == 0]),
                 "; ".join(f"{len(d)} frames ({_ut_span(jds[d])})" for d in dropped))
-        zp[ref_ap] = -zp_frame                # mag_cal = m_inst + zp
-        zp_err[ref_ap] = np.where(np.isfinite(zp_frame), 0.0, np.nan)
+        # the ubercal ties the frames at the reference aperture; the other
+        # apertures add the frame's aperture correction, measured on the
+        # same stars (mag_cal = m_inst + zp)
+        ap_corr, ap_corr_err, n_apcorr = aperture_corrections(
+            obs_frame, obs_m_ap, ref_ap, n_time, min_stars=MIN_ZP_STARS)
+        zp = ap_corr - zp_frame[None, :]
+        zp_err = np.where(np.isfinite(zp), ap_corr_err, np.nan)
+        live = np.isfinite(zp_frame)
+        log.info("aperture corrections to rung %d measured on a median of %d "
+                 "stars per frame; %d of %d rungs have one in every frame",
+                 ref_ap, int(np.median(n_apcorr[live])) if live.any() else 0,
+                 int(np.isfinite(zp[:, live]).all(axis=1).sum()), n_ap)
 
     if method in ("broeg_zp", "zeropoint") and np.isfinite(zp[ref_ap]).sum() < 2:
         why = wcs_notes.get("catalog") or wcs_notes.get("frames")

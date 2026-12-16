@@ -20,10 +20,17 @@ per-frame detections are first *chained* into a global star network by sky
 position — smooth drift keeps consecutive frames overlapping, which keeps
 the star-frame graph connected across the night.
 
+The solve uses one aperture, the reference one. A star measured in a
+smaller aperture loses a fraction of its light that changes with the seeing
+frame to frame; :func:`aperture_corrections` measures that change on the
+network's own stars, so the other apertures get zero points too.
+
 Pure library: numpy/scipy/astropy only, no file access.
 """
 
 from __future__ import annotations
+
+import warnings
 
 import numpy as np
 
@@ -264,3 +271,49 @@ def keep_largest_piece(zp_frame, frame_piece):
     dropped = [np.flatnonzero(frame_piece == k)
                for k in range(1, int(frame_piece.max()) + 1)]
     return zp_frame, dropped
+
+
+def aperture_corrections(f_rows, m_ap, ref_ap, n_time, min_stars=3):
+    """Per-frame aperture corrections, measured on the network's stars.
+
+    ``f_rows`` (n_obs,) is the frame of each observation and ``m_ap``
+    (n_obs, n_ap) its instrumental magnitude in every aperture. In each
+    frame, the correction to aperture ``a`` is the median of ``m_ref - m_a``
+    over the brighter half of the frame's stars (the faint ones add sky
+    noise in the large apertures), so a target measured in aperture ``a``
+    reads ``m_a + corr[a]`` on the reference aperture's scale.
+
+    Returns ``(corr, corr_err, n_stars)``: ``(n_ap, n_time)`` corrections and
+    their errors (standard error of a median, ``1.2533 * NMAD / sqrt(N)``),
+    and the number of stars used per frame. The reference aperture's
+    correction is 0 with no error; a frame with fewer than ``min_stars``
+    stars measured in an aperture gets NaN there.
+    """
+    f_rows = np.asarray(f_rows, dtype=int)
+    m_ap = np.asarray(m_ap, dtype=float)
+    n_ap = m_ap.shape[1]
+    corr = np.full((n_ap, n_time), np.nan)
+    err = np.full((n_ap, n_time), np.nan)
+    n_stars = np.zeros(n_time, dtype=int)
+    order = np.argsort(f_rows, kind="stable")
+    bounds = np.searchsorted(f_rows[order], np.arange(n_time + 1))
+    for t in range(n_time):
+        m = m_ap[order[bounds[t]:bounds[t + 1]]]
+        m = m[np.isfinite(m[:, ref_ap])]
+        if len(m) < min_stars:
+            continue
+        n_keep = max(min_stars, (len(m) + 1) // 2)
+        m = m[np.argsort(m[:, ref_ap], kind="stable")[:n_keep]]
+        d = m[:, ref_ap, None] - m                       # (n_keep, n_ap)
+        n_ok = np.isfinite(d).sum(axis=0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)   # all-NaN columns
+            med = np.nanmedian(d, axis=0)
+            nmad = 1.4826 * np.nanmedian(np.abs(d - med), axis=0)
+        ok = n_ok >= min_stars
+        corr[ok, t] = med[ok]
+        err[ok, t] = 1.2533 * nmad[ok] / np.sqrt(n_ok[ok])
+        n_stars[t] = len(m)
+    corr[ref_ap] = 0.0
+    err[ref_ap] = 0.0
+    return corr, err, n_stars

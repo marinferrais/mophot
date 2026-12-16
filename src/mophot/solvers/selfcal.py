@@ -1,36 +1,44 @@
 """Method ``selfcal`` — self-calibration / ubercal (relative).
 
 The calibrate step solved ``m_inst(star, frame) = M_star + ZP_frame`` (on
-the fixed comp list, or on chained detections when the field drifts) and
-persisted the additive per-frame terms as ``zp = -ZP_frame``, so the
-target's relative curve is simply ``m_inst + zp``, internally consistent as
-stars come and go. Solved at the representative aperture only — the
-ubercal ties frames together at one aperture; a per-aperture solve would
-just re-fit the aperture correction noise (as in phot_diff).
+the fixed comp list, or on chained detections when the field drifts) at the
+reference aperture, and gave every other aperture the frame's aperture
+correction measured on the same stars: ``zp[a] = corr[a] - ZP_frame``. The
+target's relative curve in aperture ``a`` is simply ``m_inst[a] + zp[a]``,
+internally consistent as stars come and go. Like ``zeropoint``, the
+reported aperture is the one with the lowest point-to-point scatter (or the
+pinned one in comet mode); the aperture correction's error adds to the
+point's photometric error.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from .base import Bundle, Curve, aperture_mask, control_on_zp, \
+from .base import Bundle, Curve, aperture_mask, best_by_scatter, control_on_zp, \
     instrumental_target, make_control
 
 
 def solve(bundle: Bundle) -> Curve:
+    m_inst, m_err = instrumental_target(bundle)
+    cal = m_inst + bundle.zp                           # (n_ap, n_time)
+    ok = bundle.valid & ~bundle.contaminated
     ap_ok = aperture_mask(bundle.radii_px, bundle.min_aperture_px,
                           bundle.forced_ap)
-    ap = bundle.ref_ap
-    if not ap_ok[ap] and ap_ok.any():
-        ap = int(np.where(ap_ok)[0][0])
+    # calibrate products from before the aperture corrections carry a zero
+    # point at the reference aperture only
+    has_zp = np.isfinite(bundle.zp).any(axis=1)
+    if (ap_ok & has_zp).any():
+        ap_ok = ap_ok & has_zp
+    ap = best_by_scatter(cal, ok, ap_ok)
 
-    m_inst, m_err = instrumental_target(bundle)
-    mag = m_inst[ap] + bundle.zp[ap]
-    clean = bundle.valid & ~bundle.contaminated & np.isfinite(mag)
+    mag = cal[ap].copy()
+    clean = ok & np.isfinite(mag)
     mag = mag - (np.nanmedian(mag[clean]) if clean.any() else 0.0)
     mag[~bundle.valid] = np.nan
 
-    err_pho = m_err[ap].copy()
+    zp_err = np.where(np.isfinite(bundle.zp_err[ap]), bundle.zp_err[ap], 0.0)
+    err_pho = np.hypot(m_err[ap], zp_err)
     err_pho[~np.isfinite(mag)] = np.nan
     with np.errstate(over="ignore"):
         flux_rel = 10 ** (-0.4 * mag)

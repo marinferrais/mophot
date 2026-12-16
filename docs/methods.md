@@ -79,7 +79,13 @@ When the frames themselves fall into pieces that share no star (a gap
 longer than the field takes to cross the detector), nothing ties the
 pieces' levels together: `selfcal` keeps the largest piece, blanks the
 others, and says so in a warning (metrics `network_pieces`,
-`frames_dropped`).
+`frames_dropped`). The network is solved at the reference aperture; every
+other aperture gets the frame's aperture correction, the median of
+`m_ref − m_a` over the brighter half of the frame's network stars (the
+light a star loses outside a smaller aperture changes with the seeing).
+Like `zeropoint`, the reported aperture is the one with the lowest
+point-to-point scatter, or the pinned one in comet mode, and the
+correction's error adds to the point's photometric error.
 
 **Reference catalogs.** Providers (`refcat2`, `gaia`, `apass`, `ps1`,
 `sdss`; `gaia4` on request) are tried in a hierarchy (or forced via

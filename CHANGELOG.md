@@ -3,8 +3,24 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network
+## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network and apertures
 
+- **`selfcal` reports the target in its best aperture.** The ubercal ties
+  the frames together at the reference aperture, and only that aperture
+  had a zero point, so `selfcal` always reported there. Every aperture now
+  gets one: the reference aperture's plus the frame's aperture correction,
+  measured on the network's own stars (the median of `m_ref − m_a` over
+  the brighter half of each frame's stars). The reported aperture is the
+  one with the lowest point-to-point scatter, as for `zeropoint`, and the
+  correction's error adds to each point's `err_pho`. On 2P/Encke
+  TRAPPIST-North 2026-11-13 the scatter drops from 94 mmag (3.6 px) to
+  33 mmag (1.5 px); before the clouds that end the night, the
+  self-calibrated curve is less noisy than `zeropoint`'s (per-frame
+  catalog zero points, 9–14 Gaia stars) in every aperture up to 8 px:
+  25.9 against 28.3 mmag at each method's best aperture. This also
+  fixes `selfcal` in comet mode: with `aperture_arcsec` or
+  `min_aperture_px` ruling out the reference aperture, the lightcurve step
+  crashed ("max() iterable argument is empty").
 - **`selfcal` no longer puts arbitrary jumps into drifting nights.** The
   frames of a drifting night are tied together only through the stars
   they share, and two things could cut that chain, after which the
