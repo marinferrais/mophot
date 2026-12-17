@@ -3,7 +3,45 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network and apertures; selfcal_zp
+## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network and apertures; selfcal_zp; aperture choice; robust error rescale
+
+- **The reported aperture is chosen by its scatter about the curve's local
+  trend.** Every method used to pick the aperture with the lowest
+  frame-to-frame scatter (Eloy's for `broeg`/`broeg_zp`), which misses the
+  errors slower than the cadence (the seeing-driven light lost outside a
+  small aperture, stars drifting through a large one) and weighs a single
+  bad frame or a jump across a gap squared. The new default
+  (`[lightcurve] aperture_scatter = "local"`) scores each aperture by the
+  biweight scale of leave-one-out residuals about a local quadratic over
+  `aperture_window_min` = 45 minutes. On the 19 2P/Encke TRAPPIST nights
+  of 2026, scored by the residual rms about a per-night rotation fit after
+  clipping outliers, the chosen aperture is on average 3.1% above the best
+  one (at worst 15%) instead of 10.6% (57%), and the best on 9 nights
+  instead of 6; on TRAPPIST-North 2026-11-13 `zeropoint` and `selfcal`
+  move from 1.9 and 1.5 px to 2.35 px, the best aperture for both. Two
+  limits: it ignores outliers, so without clipping the whole curve's rms
+  is higher (15% against 7% above the best); and a rotation of the order
+  of the window
+  cannot be told from noise, so when the best aperture's local scatter
+  exceeds 1.5 times its frame-to-frame scatter the old criterion decides.
+  The lightcurve metadata `aperture_scatter` names the criterion that
+  decided; `aperture_scatter = "p2p"` restores the previous choice.
+
+- **The photometric errors are rescaled by a robust noise ratio.**
+  `rescale_errors` multiplied `err_pho` by the whole night's std of
+  consecutive differences over the median predicted error, so a few bad
+  frames (a cloud, a star crossing) or a jump across a gap inflated the
+  errors of every other frame of the night. With the new aperture choice,
+  which no longer avoids the apertures with a few bad frames, that factor
+  is 2.0–2.2 on four of the 17 rescaled 2P/Encke nights, and 3.7 on
+  TRAPPIST-North 2026-11-13 with `selfcal_zp`. It is now the biweight
+  scale of the consecutive differences, each divided by its predicted
+  sigma: 0.77–1.79 on the 17 nights, 1.17 on 2026-11-13. The bad frames
+  stay outliers for the flags and the downstream clipping. The metadata
+  records the factor as `noise_ratio` (also for `zeropoint`, whose errors
+  are not rescaled) and adds `scatter_robust_mmag`, the robust
+  counterpart of `scatter_mmag` (26.0 against 73.5 mmag on 2026-11-13);
+  the log line and the plot title show both.
 
 - **New method `selfcal_zp`: the `selfcal` shape on a catalog level, and
   a frame-by-frame check against the catalog.** `selfcal` ties the frames

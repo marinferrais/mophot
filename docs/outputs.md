@@ -109,7 +109,7 @@ One row per usable point:
 |---|---|
 | `epoch_jd` | mid-exposure epoch (JD) |
 | `mag` | calibrated (catalog methods, `selfcal_zp`) or relative (broeg/selfcal) magnitude |
-| `err_pho` | per-point photometric error (CCD model + scintillation, optionally rescaled) |
+| `err_pho` | per-point photometric error (CCD model + scintillation, rescaled by `noise_ratio` unless `rescaled` is false) |
 | `err_abs` | calibration error (ZP uncertainty) — empty for relative methods, on purpose |
 | `flux_rel`, `snr` | the underlying flux and its signal-to-noise |
 | `zp`, `zp_err` | the per-frame zero point applied (catalog methods) |
@@ -119,7 +119,13 @@ One row per usable point:
 | `aperture_fwhm` / `aperture_px` / `aperture_arcsec` | the aperture the point was measured with |
 
 Table metadata records the target, origin, observatory, method, catalog,
-band, the night's scatter in mmag, and the red-noise `beta`; `selfcal_zp`
+band, the night's frame-to-frame scatter in mmag (`scatter_mmag`, the
+std of the consecutive differences over √2, and `scatter_robust_mmag`, the
+same with the biweight scale, which a few bad frames do not set), the
+observed over predicted noise `noise_ratio` and whether the errors were
+rescaled by it (`rescaled`), the red-noise `beta`, and how the
+aperture was chosen (`aperture_scatter`, with `aperture_window_min` when
+`"local"` decided, or `forced_aperture_arcsec`); `selfcal_zp`
 adds the catalog level (`zp_single`, `zp_single_err`) and the check's
 `zp_check_median_mmag`, `zp_check_rms_mmag`, `zp_check_trend_mmag_per_h`,
 `zp_check_corr` (with the target's curve) and `zp_check_n_disagree`. The control

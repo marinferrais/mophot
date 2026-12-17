@@ -193,6 +193,29 @@ offset in arcseconds and in pixels, which is the CRPIX error that would
 produce it, and the calibrate errors then name it instead of blaming the
 field or the catalog.
 
+## Choosing the aperture
+
+Unless it is forced (comets, below), the reported aperture is the rung whose
+curve scatters least about its own local trend over `aperture_window_min`
+minutes, outliers aside ([methods](methods.md#aperture-photometry)). This sees the
+slow errors that the frame-to-frame scatter misses, which mostly favours
+somewhat larger apertures than before. Two cases call for a setting:
+
+```toml
+[lightcurve]
+aperture_scatter = "local"   # or "p2p": the frame-to-frame scatter, as before
+aperture_window_min = 45.0   # the local trend's window
+```
+
+- **Fast rotators.** The local trend must follow the rotation: with a
+  period under about 1.5 h, shorten the window (15–20 min). When the curve
+  varies much faster than the window, the frame-to-frame scatter decides on
+  its own, and the log and the metadata (`aperture_scatter`) say so.
+- **No outlier clipping downstream, or an older reduction to reproduce.**
+  The local criterion ignores outliers, so it can choose an aperture with
+  more of them; `"p2p"` keeps the whole curve's scatter lowest and gives
+  the earlier choice (Eloy's for `broeg`/`broeg_zp`).
+
 ## Comet and extended-source photometry
 
 A star (or a bare asteroid nucleus) is a point source, so the default
@@ -213,7 +236,7 @@ aperture_arcsec = 10.0     # report at this radius (nearest rung), no scatter se
 `fixed_aperture_arcsec` measures the ladder at fixed on-sky radii (converted
 to pixels with each frame's WCS pixel scale — independent of the seeing),
 and `aperture_arcsec` **forces** the reported aperture to the nearest rung
-instead of minimising point-to-point scatter. Forcing matters because
+instead of minimising scatter. Forcing matters because
 scatter-minimisation would pick the highest-SNR (smallest) aperture and drop
 coma flux inconsistently; a comet magnitude is only meaningful at a stated
 aperture. The lightcurve gains an `aperture_arcsec` column and the chosen
@@ -276,8 +299,10 @@ fast faint NEAs and pointless for slow bright targets. Switching costs one
 ## Errors and flags
 
 Two error columns, kept separate end to end: `err_pho` is the
-per-point photometric error (CCD model + scintillation, optionally rescaled
-to the observed scatter); `err_abs` is the calibration error (ZP fit or
+per-point photometric error (CCD model + scintillation, rescaled to the
+observed frame-to-frame noise, robustly: a few bad frames stay outliers
+instead of inflating every error of the night; `rescale_errors = false`
+keeps the model's errors); `err_abs` is the calibration error (ZP fit or
 single-anchor uncertainty) — empty for relative methods. The red-noise
 `beta` (Pont 2006) is recorded in the table metadata and inflates binned
 errors.

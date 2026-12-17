@@ -5,8 +5,8 @@ the fixed comp list, or on chained detections when the field drifts) at the
 reference aperture, and gave every other aperture the frame's aperture
 correction measured on the same stars: ``zp[a] = corr[a] - ZP_frame``. The
 target's curve in aperture ``a`` is simply ``m_inst[a] + zp[a]``,
-internally consistent as stars come and go. Like ``zeropoint``, the
-reported aperture is the one with the lowest point-to-point scatter (or the
+internally consistent as stars come and go. The reported aperture is
+chosen as for ``zeropoint`` (lowest scatter, ``rank_apertures``, or the
 pinned one in comet mode); the aperture correction's error adds to the
 point's photometric error.
 
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Bundle, Curve, aperture_mask, best_by_scatter, control_on_zp, \
+from .base import Bundle, Curve, aperture_mask, choose_aperture, control_on_zp, \
     instrumental_target, make_control
 
 ZP_CHECK_KAPPA = 4.0     # catalog vs selfcal zero point: flag beyond this sigma
@@ -63,24 +63,25 @@ def _aperture(bundle: Bundle, cal):
     has_zp = np.isfinite(bundle.zp).any(axis=1)
     if (ap_ok & has_zp).any():
         ap_ok = ap_ok & has_zp
-    return best_by_scatter(cal, ok, ap_ok)
+    return choose_aperture(bundle, cal, ok, ap_ok)    # (ap, chosen_by)
 
 
 def _curve(bundle: Bundle):
-    """(aperture, magnitude on the zero points' system, err_pho)."""
+    """(aperture, magnitude on the zero points' system, err_pho, the
+    criterion that chose the aperture)."""
     m_inst, m_err = instrumental_target(bundle)
     cal = m_inst + bundle.zp                           # (n_ap, n_time)
-    ap = _aperture(bundle, cal)
+    ap, chosen_by = _aperture(bundle, cal)
     mag = cal[ap].copy()
     mag[~bundle.valid] = np.nan
     zp_err = np.where(np.isfinite(bundle.zp_err[ap]), bundle.zp_err[ap], 0.0)
     err_pho = np.hypot(m_err[ap], zp_err)
     err_pho[~np.isfinite(mag)] = np.nan
-    return ap, mag, err_pho
+    return ap, mag, err_pho, chosen_by
 
 
 def solve(bundle: Bundle) -> Curve:
-    ap, mag, err_pho = _curve(bundle)
+    ap, mag, err_pho, chosen_by = _curve(bundle)
     clean = bundle.valid & ~bundle.contaminated & np.isfinite(mag)
     mag = mag - (np.nanmedian(mag[clean]) if clean.any() else 0.0)
     with np.errstate(over="ignore"):
@@ -98,12 +99,12 @@ def solve(bundle: Bundle) -> Curve:
         best_ap=ap, method="selfcal/ubercal", calibrated=False,
         zp_used=bundle.zp[ap], zp_err_used=bundle.zp_err[ap],
         rescalable=True, control=control,
-        extras={},
+        extras={"aperture_scatter": chosen_by},
     )
 
 
 def solve_anchored(bundle: Bundle) -> Curve:
-    ap, mag, err_pho = _curve(bundle)
+    ap, mag, err_pho, chosen_by = _curve(bundle)
     n_time = len(bundle.jd)
     anchor = (np.full(n_time, np.nan) if bundle.zp_anchor is None
               else np.asarray(bundle.zp_anchor, dtype=float))
@@ -121,7 +122,7 @@ def solve_anchored(bundle: Bundle) -> Curve:
     if cmag is not None:
         control = make_control(cmag, np.isfinite(cmag), bundle.control)
 
-    extras = {}
+    extras = {"aperture_scatter": chosen_by}
     levels, counts = np.unique(anchor[np.isfinite(anchor)], return_counts=True)
     if levels.size:                    # the level of the largest anchored piece
         k = int(np.argmax(counts))

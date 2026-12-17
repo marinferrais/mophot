@@ -39,8 +39,10 @@ def _lc_panel(ax, lc, binned, t0):
     ax.set_xlabel(f"JD - {t0:.0f}")
     ax.set_ylabel("mag" if lc.meta.get("calibrated") else "relative mag")
     scatter = lc.meta.get("scatter_mmag")
+    robust = lc.meta.get("scatter_robust_mmag")
     ax.set_title(f"{lc.meta.get('slug')} — {lc.meta.get('method')}"
-                 + (f", scatter {scatter} mmag" if scatter else ""),
+                 + (f", scatter {scatter} mmag" if scatter else "")
+                 + (f" (robust {robust})" if scatter and robust else ""),
                  fontsize=10)
     ax.legend(loc="best", fontsize=7)
 

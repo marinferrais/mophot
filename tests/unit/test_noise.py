@@ -10,8 +10,10 @@ from mophot.noise import (
     ccd_relative_variance,
     comparison_variability_index,
     differential_error_budget,
+    noise_ratio,
     point_to_point_scatter,
     red_noise_beta,
+    robust_point_to_point_scatter,
     scintillation_rms,
 )
 
@@ -55,6 +57,37 @@ def test_point_to_point_scatter():
     flux = 1.0 + rng.normal(0, 0.01, size=2000)
     assert point_to_point_scatter(flux) == pytest.approx(0.01, rel=0.1)
     assert np.isnan(point_to_point_scatter([1.0, 2.0]))
+
+
+def test_robust_point_to_point_scatter_ignores_a_few_bad_frames():
+    rng = np.random.default_rng(3)
+    mag = rng.normal(0, 0.01, size=300)
+    assert robust_point_to_point_scatter(mag) == pytest.approx(0.01, rel=0.1)
+    mag[::50] += 0.5                      # six bad frames
+    assert point_to_point_scatter(mag) > 0.05
+    assert robust_point_to_point_scatter(mag) == pytest.approx(0.01, rel=0.15)
+    assert np.isnan(robust_point_to_point_scatter([1.0, 2.0]))
+
+
+def test_noise_ratio_is_the_factor_to_rescale_the_errors_by():
+    rng = np.random.default_rng(4)
+    # thin cloud over the last third: the predicted errors follow it
+    sigma = np.where(np.arange(300) < 200, 0.01, 0.04)
+    mag = rng.normal(0, sigma)
+    assert noise_ratio(mag, sigma) == pytest.approx(1.0, rel=0.1)
+    assert noise_ratio(mag, sigma / 2) == pytest.approx(2.0, rel=0.1)
+    # the whole-night std over the median error is set by the cloudy part
+    assert point_to_point_scatter(mag) / np.median(sigma) > 2.0
+    # a few bad frames and a jump across a gap stay outliers
+    bad = mag.copy()
+    bad[::50] += 0.5
+    bad[150:] += 0.3
+    assert noise_ratio(bad, sigma) == pytest.approx(1.0, rel=0.15)
+    # points without a usable error are skipped; too few left -> NaN
+    err = sigma.astype(float)
+    err[:10], err[10:20] = 0.0, np.nan
+    assert noise_ratio(mag, err) == pytest.approx(1.0, rel=0.1)
+    assert np.isnan(noise_ratio([0.0, 0.1, 0.2], [0.01, 0.0, 0.01]))
 
 
 def test_variability_index_flags_the_variable_comp():
