@@ -411,6 +411,13 @@ run-config defaults per instrument.
   a meridian flip turned that one pixel error into opposite sky offsets.
 - *"method 'broeg' needs a common-star ensemble but the field drifts"* —
   non-sidereal night: use `zeropoint` or `selfcal`.
+- *"The self-calibration network falls apart into N pieces that share no
+  star"* — on a drifting night with `selfcal`, a gap (clouds, a meridian
+  flip) lasted longer than the field takes to cross the detector, so the
+  frames before and after share no star and nothing ties their levels
+  together. The largest piece is kept and the others are blanked (their
+  points have no magnitude); `zeropoint` calibrates every frame against
+  the catalog.
 - *"median footprint overlap is N frame(s) < [subtract] min_dwell"* — the
   field drifts too fast for a clean template (a fast NEO crossing the FOV
   in a handful of frames): disable `[subtract]` and rely on the

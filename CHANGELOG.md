@@ -3,8 +3,36 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## Unreleased — calibrate names a wrong WCS; scikit-image notices
+## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network
 
+- **`selfcal` no longer puts arbitrary jumps into drifting nights.** The
+  frames of a drifting night are tied together only through the stars
+  they share, and two things could cut that chain, after which the
+  offset across the cut was whatever the least-squares solver's
+  minimum-norm solution happened to give:
+  - *The outlier clipping.* It started from each star's median magnitude
+    over the frames it is in, which carries the transparency of that
+    stretch of the night, so good observations were clipped; where a frame
+    shared two or three stars with the next, that cut the chain. On
+    simulated drifting chains with frame-to-frame transparency changes
+    of 5%, 4 runs in 20 came out 47 mmag to 1.5 mag off. The start is now
+    a median polish (star and frame medians alternated until they settle),
+    and the clipping keeps any observation that is the last link between
+    two parts of the network: 0 runs in 20, within 3 mmag.
+  - *A real gap* (clouds, a meridian flip) longer than the field takes to
+    cross the detector: the frames before and after share no star, and
+    no relative method can tell their offset. Each piece is now fixed by
+    its own mean zero point, `selfcal` keeps the largest and blanks the
+    others (their points have no magnitude, so the exports skip them),
+    and a warning names the pieces with their UT ranges. New calibrate
+    metrics `network_pieces` and `frames_dropped`.
+- **The `selfcal` control star on a drifting field matches the target's
+  brightness.** It is the chained star whose magnitude is closest to the
+  target's, but the star magnitudes carried an arbitrary offset (the zero
+  points were shifted to mean 0, the magnitudes not). On 2P/Encke
+  TRAPPIST-North 2026-11-13 the control was 3.4 mag brighter than the
+  comet and seen in 25 of 123 frames; it is now within 0.1 mag and seen in
+  66, so its rms (88 mmag) says what a star as faint as the target gives.
 - **Calibrate checks the frames' WCS and says when it is wrong.** Stars
   are matched by RA/Dec within 2.5 px, so frames whose WCS is off by more
   than that lose their comparison stars and catalog magnitudes, and the

@@ -36,7 +36,8 @@ from ..calib import catalogs as cat_mod
 from ..calib import wcs_check
 from ..calib.ensemble import (assemble_matrix, cull_blends, fill_gaps,
                               frame_fraction, match_frames_to_master)
-from ..calib.ubercal import chain_detections, ubercal_fixed, ubercal_solve
+from ..calib.ubercal import (chain_detections, keep_largest_piece, ubercal_fixed,
+                             ubercal_solve)
 from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
                                zeropoints_matrix)
 from ..config import config_hash
@@ -472,10 +473,8 @@ def run(ctx: Context) -> dict:
             m_inst = instrumental_mag(comp_flux_kept)[ref_ap].T   # (t, star)
             m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px,
                            fwhm, params, comp_trail)[ref_ap].T
-            _M, zp_frame, n_used = ubercal_fixed(
-                m_inst, m_err, np.isfinite(m_inst))
-            zp[ref_ap] = -zp_frame            # mag_cal = m_inst + zp
-            zp_err[ref_ap] = 0.0
+            _M, zp_frame, n_used, frame_piece, _ = ubercal_fixed(
+                m_inst, m_err, np.isfinite(m_inst), return_pieces=True)
         else:
             use = [~p["near_target"] & ~p["near_edge"] & (p["peak"] <= sat_cut)
                    & (_edge_dist(p["xy"], fov[0], fov[1]) >= edge_px
@@ -521,16 +520,29 @@ def run(ctx: Context) -> dict:
                 s_rows.append(gid[sel][ok])
                 m_vals.append(minst[ok])
                 w_vals.append(1.0 / merr[ok])
-            M_chain, zp_frame, keep_obs = ubercal_solve(
+            M_chain, zp_frame, keep_obs, frame_piece, _ = ubercal_solve(
                 np.concatenate(f_rows), np.concatenate(s_rows),
                 np.concatenate(m_vals), np.concatenate(w_vals),
-                n_star, n_time)
-            zp[ref_ap] = -zp_frame
-            zp_err[ref_ap] = 0.0
+                n_star, n_time, return_pieces=True)
             n_used = np.bincount(np.concatenate(f_rows)[keep_obs],
                                  minlength=n_time)
             chain_info = ("chained", counts[keep_chain], gradec[keep_chain],
                           M_chain)
+        n_pieces = int(frame_piece.max()) + 1
+        zp_frame, dropped = keep_largest_piece(zp_frame, frame_piece)
+        if dropped:
+            n_used[np.concatenate(dropped)] = 0
+            log.warning(
+                "The self-calibration network falls apart into %d pieces that "
+                "share no star (a gap longer than the field takes to cross the "
+                "detector?). Kept the largest, %d frames (%s); dropped %s. A "
+                "relative method cannot tell the offset between pieces; "
+                "zeropoint calibrates every frame against the catalog",
+                n_pieces, int((frame_piece == 0).sum()),
+                _ut_span(jds[frame_piece == 0]),
+                "; ".join(f"{len(d)} frames ({_ut_span(jds[d])})" for d in dropped))
+        zp[ref_ap] = -zp_frame                # mag_cal = m_inst + zp
+        zp_err[ref_ap] = np.where(np.isfinite(zp_frame), 0.0, np.nan)
 
     if method in ("broeg_zp", "zeropoint") and np.isfinite(zp[ref_ap]).sum() < 2:
         why = wcs_notes.get("catalog") or wcs_notes.get("frames")
@@ -726,9 +738,19 @@ def run(ctx: Context) -> dict:
         metrics["median_zp_err"] = round(float(np.nanmedian(zp_err[ref_ap])), 4)
         if cfg.color_term:
             metrics["color_coeff"] = round(float(color_coeff[ref_ap]), 4)
+    if method == "selfcal":
+        metrics["network_pieces"] = n_pieces
+        metrics["frames_dropped"] = int(sum(len(d) for d in dropped))
     if regime == "tracked":
         metrics["n_variable_rejected"] = int((reasons == "variable").sum())
     return metrics
+
+
+def _ut_span(jd):
+    """``'UT 01:02-03:04'`` for a set of epochs (JD)."""
+    from astropy.time import Time
+    first, last = Time([np.min(jd), np.max(jd)], format="jd").iso
+    return f"UT {first[11:16]}-{last[11:16]}"
 
 
 def _check_catalog_wcs(catalog, per_frame, tol_arcsec, search_arcsec, ref_ap,
