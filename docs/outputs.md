@@ -113,6 +113,7 @@ One row per usable point:
 | `err_abs` | calibration error (ZP uncertainty) — empty for relative methods, on purpose |
 | `flux_rel`, `snr` | the underlying flux and its signal-to-noise |
 | `zp`, `zp_err` | the per-frame zero point applied (catalog methods) |
+| `zp_ref` | the frame's zero point in the reference aperture (nearest 1.5 FWHM, `ref_aperture` in the metadata), the same rung every night: a transparency measure for cloud cuts, which `zp` is not, since it depends on the reported aperture |
 | `zp_catalog`, `zp_check` | `selfcal_zp` only: the per-frame catalog zero point in the reported aperture, and it minus `zp` |
 | `airmass`, `fwhm`, `exptime`, `filter`, `band` | per-point context |
 | `flags`, `flag_bits` | per-point quality flags — see the [user guide](guide.md#errors-and-flags) for the bit values |
@@ -123,8 +124,9 @@ band, the night's frame-to-frame scatter in mmag (`scatter_mmag`, the
 std of the consecutive differences over √2, and `scatter_robust_mmag`, the
 same with the biweight scale, which a few bad frames do not set), the
 observed over predicted noise `noise_ratio` and whether the errors were
-rescaled by it (`rescaled`), the red-noise `beta`, and how the
-aperture was chosen (`aperture_scatter`, with `aperture_window_min` when
+rescaled by it (`rescaled`), the red-noise `beta`, the reported and
+reference apertures (`best_aperture`, `ref_aperture`, rung indices), and
+how the aperture was chosen (`aperture_scatter`, with `aperture_window_min` when
 `"local"` decided, or `forced_aperture_arcsec`); `selfcal_zp`
 adds the catalog level (`zp_single`, `zp_single_err`) and the check's
 `zp_check_median_mmag`, `zp_check_rms_mmag`, `zp_check_trend_mmag_per_h`,

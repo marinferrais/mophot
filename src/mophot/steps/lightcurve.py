@@ -314,6 +314,10 @@ def run(ctx: Context) -> dict:
             "epoch_jd": jd, "mag": curve.mag, "err_pho": curve.err_pho,
             "err_abs": curve.err_abs, "flux_rel": curve.flux_rel, "snr": snr,
             "zp": curve.zp_used, "zp_err": curve.zp_err_used,
+            # the zero point in the reference aperture (nearest 1.5 FWHM),
+            # the same rung every night whatever aperture is reported: a
+            # transparency measure for cloud cuts across nights
+            "zp_ref": zp_cube[ref_ap],
             "airmass": airmass, "fwhm": fwhm, "exptime": exptime,
             "filter": frames["filter"], "band": frames["band"],
             "flags": flags, "flag_bits": flag_bits,
@@ -334,7 +338,7 @@ def run(ctx: Context) -> dict:
             "observatory": manifest.get("observatory", ""),
             "method": curve.method, "calibrated": curve.calibrated,
             "catalog": catalog_name, "band": str(frames["band"][0]),
-            "best_aperture": curve.best_ap,
+            "best_aperture": curve.best_ap, "ref_aperture": ref_ap,
             "n_comps": int(curve.extras.get("n_comps", n_comp)),
             "scatter_mmag": scatter_mmag,
             "scatter_robust_mmag": scatter_robust_mmag,

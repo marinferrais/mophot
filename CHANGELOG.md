@@ -3,7 +3,16 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network and apertures; selfcal_zp; aperture choice; robust error rescale
+## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network and apertures; selfcal_zp; aperture choice; robust error rescale; zp_ref
+
+- **New lightcurve column `zp_ref`: the zero point in the reference
+  aperture.** `zp` is the zero point in the reported aperture, so a smaller
+  aperture lowers it by the light it loses, and a cloud cut on `zp` across
+  nights flags apertures instead of clouds: on TRAPPIST-North 2026-11-29
+  for 2P/Encke the chosen 0.44 FWHM aperture put `zp` 1.06 mag below the
+  clear-sky level, and a 1 mag cut flagged 21 of the 27 frames. `zp_ref`
+  is the same zero point in the reference aperture (nearest 1.5 FWHM,
+  metadata `ref_aperture`), the same rung every night.
 
 - **The reported aperture is chosen by its scatter about the curve's local
   trend.** Every method used to pick the aperture with the lowest
