@@ -3,8 +3,43 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network
+## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network and apertures; selfcal_zp
 
+- **New method `selfcal_zp`: the `selfcal` shape on a catalog level, and
+  a frame-by-frame check against the catalog.** `selfcal` ties the frames
+  together through all the stars they share; `selfcal_zp` then sets each
+  piece of that network on the catalog system with one median over its
+  catalog stars (`err_abs` is that median's error), so the curve is
+  calibrated like `zeropoint`'s without taking on the noise of a per-frame
+  fit to a few catalog stars, and a gap no longer drops frames. The
+  per-frame catalog zero points are still fitted, as a check: new
+  lightcurve columns `zp_catalog` and `zp_check`, a `ZP_DISAGREE` flag
+  (bit 512) where the two disagree by more than 4 sigma, and metadata on
+  the check's level, scatter, trend and correlation with the curve (a
+  zero-point error one of the two calibrations would put into it). The
+  diagnostics figure plots the catalog zero points over the
+  self-calibrated ones. On 2P/Encke TRAPPIST-North 2026-11-13 (14 of the
+  415 chained stars in Gaia DR3 synthetic photometry): level ±8 mmag, the
+  check flags 6 frames under the clouds that end the night; elsewhere its
+  half-hour medians wander between -14 and +40 mmag, most likely as the 5
+  or so catalog stars per frame come and go. `color_term` does not apply
+  to `selfcal_zp`.
+- **`selfcal` reports the target in its best aperture.** The ubercal ties
+  the frames together at the reference aperture, and only that aperture
+  had a zero point, so `selfcal` always reported there. Every aperture now
+  gets one: the reference aperture's plus the frame's aperture correction,
+  measured on the network's own stars (the median of `m_ref − m_a` over
+  the brighter half of each frame's stars). The reported aperture is the
+  one with the lowest point-to-point scatter, as for `zeropoint`, and the
+  correction's error adds to each point's `err_pho`. On 2P/Encke
+  TRAPPIST-North 2026-11-13 the scatter drops from 94 mmag (3.6 px) to
+  33 mmag (1.5 px); before the clouds that end the night, the
+  self-calibrated curve is less noisy than `zeropoint`'s (per-frame
+  catalog zero points, 9–14 Gaia stars) in every aperture up to 8 px:
+  25.9 against 28.3 mmag at each method's best aperture. This also
+  fixes `selfcal` in comet mode: with `aperture_arcsec` or
+  `min_aperture_px` ruling out the reference aperture, the lightcurve step
+  crashed ("max() iterable argument is empty").
 - **`selfcal` no longer puts arbitrary jumps into drifting nights.** The
   frames of a drifting night are tied together only through the stars
   they share, and two things could cut that chain, after which the

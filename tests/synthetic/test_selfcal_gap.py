@@ -1,6 +1,8 @@
 """A drifting night with a gap longer than the field takes to cross the
 detector: the self-calibration network falls apart into two pieces that
-share no star, and nothing in the data ties their levels together.
+share no star, and nothing in the data ties their levels together:
+``selfcal`` keeps the largest piece, ``selfcal_zp`` puts each on the catalog
+level.
 
 The field drifts 20 px per frame across a 140 px detector; frames 6-11 are
 removed, so the field jumps 140 px between frames 5 and 12.
@@ -14,9 +16,11 @@ import numpy as np
 import pytest
 from astropy.table import Table
 
+import mophot.steps.calibrate as calibrate_step
 from mophot.cli import main
-from scene import make_night, write_positions_file
+from scene import make_night, scene_catalog, write_positions_file
 
+ZP_TRUE = 25.0
 DRIFT = (20.0, 0.0)
 GAP = range(6, 12)
 
@@ -85,3 +89,27 @@ def test_selfcal_keeps_the_largest_piece(night):
     injected = truth.target_mag_rel()[kept][:6][first]
     recovered = mag[:6][first]
     assert np.std((recovered - recovered.mean()) - (injected - injected.mean())) < 0.03
+
+
+def test_selfcal_zp_anchors_each_piece(night, monkeypatch):
+    """With a catalog, each piece gets its own level: nothing is dropped and
+    the curve has no jump across the gap."""
+    config, work, truth, kept = night
+    monkeypatch.setattr(calibrate_step, "_fetch_catalog",
+                        lambda ctx, per_frame, band: scene_catalog(truth, ZP_TRUE))
+    assert main(["run", str(config), "--set", "calibrate.method=selfcal_zp"]) == 0
+    metrics = json.loads((work / "manifest.json").read_text())["steps"]["calibrate"]["metrics"]
+    assert metrics["network_pieces"] == 2
+    assert metrics["frames_dropped"] == 0
+    assert "each is put on the" in (work / "mophot.log").read_text()
+
+    lc = Table.read(work / "lightcurves/1997_NC1.ecsv", format="ascii.ecsv")
+    mag = np.asarray(lc["mag"], dtype=float)
+    good = np.isfinite(mag) & (np.asarray(lc["flag_bits"], dtype=int) & 3 == 0)
+    assert good[:6].sum() >= 5 and good[6:].sum() >= 3
+    resid = mag[good] - truth.target_mag_abs(ZP_TRUE)[kept][good]
+    assert float(np.median(resid)) == pytest.approx(0.0, abs=0.03)
+    assert float(np.std(resid)) < 0.03
+    # each piece has its own level and error
+    err_abs = np.asarray(lc["err_abs"], dtype=float)
+    assert np.isfinite(err_abs[good]).all()

@@ -84,7 +84,9 @@ original (contaminated) measurement for comparison.
 **`zeropoints.ecsv`**: per frame — `zp`, `zp_err`, `n_used`, method. A
 healthy catalog-calibrated night has a smooth `zp` vs time (transparency)
 and small `zp_err`; single-frame spikes usually mean few catalog stars or
-clouds.
+clouds. `selfcal_zp` adds `zp_anchor` (the frame's catalog level),
+`zp_catalog`, `zp_catalog_err` and `n_catalog` (the per-frame catalog fit it
+is checked against), all at the reference aperture.
 
 **`comps.ecsv`**: every candidate comparison/calibrator star — position,
 catalog magnitude/colour, variability index, weight, and `kept` with a
@@ -106,17 +108,21 @@ One row per usable point:
 | column | meaning |
 |---|---|
 | `epoch_jd` | mid-exposure epoch (JD) |
-| `mag` | calibrated (catalog methods) or relative (broeg/selfcal) magnitude |
+| `mag` | calibrated (catalog methods, `selfcal_zp`) or relative (broeg/selfcal) magnitude |
 | `err_pho` | per-point photometric error (CCD model + scintillation, optionally rescaled) |
 | `err_abs` | calibration error (ZP uncertainty) — empty for relative methods, on purpose |
 | `flux_rel`, `snr` | the underlying flux and its signal-to-noise |
 | `zp`, `zp_err` | the per-frame zero point applied (catalog methods) |
+| `zp_catalog`, `zp_check` | `selfcal_zp` only: the per-frame catalog zero point in the reported aperture, and it minus `zp` |
 | `airmass`, `fwhm`, `exptime`, `filter`, `band` | per-point context |
 | `flags`, `flag_bits` | per-point quality flags — see the [user guide](guide.md#errors-and-flags) for the bit values |
 | `aperture_fwhm` / `aperture_px` / `aperture_arcsec` | the aperture the point was measured with |
 
 Table metadata records the target, origin, observatory, method, catalog,
-band, the night's scatter in mmag, and the red-noise `beta`. The control
+band, the night's scatter in mmag, and the red-noise `beta`; `selfcal_zp`
+adds the catalog level (`zp_single`, `zp_single_err`) and the check's
+`zp_check_median_mmag`, `zp_check_rms_mmag`, `zp_check_trend_mmag_per_h`,
+`zp_check_corr` (with the target's curve) and `zp_check_n_disagree`. The control
 star's curve sits next to it (`<slug>.control.ecsv`), measured in the
 target's aperture with that aperture's zero point: for catalog methods
 its residual against the catalog magnitude measures *accuracy*; for

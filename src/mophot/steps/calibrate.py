@@ -36,13 +36,14 @@ from ..calib import catalogs as cat_mod
 from ..calib import wcs_check
 from ..calib.ensemble import (assemble_matrix, cull_blends, fill_gaps,
                               frame_fraction, match_frames_to_master)
-from ..calib.ubercal import (chain_detections, keep_largest_piece, ubercal_fixed,
-                             ubercal_solve)
+from ..calib.ubercal import (anchor_pieces, aperture_corrections, chain_detections,
+                             keep_largest_piece, ubercal_fixed, ubercal_solve)
 from ..calib.zeropoint import (instrumental_mag, zeropoints_detections,
                                zeropoints_matrix)
 from ..config import config_hash
 from ..logs import logger
 from ..noise import NoiseParams, ccd_relative_variance, comparison_variability_index
+from ..solvers.selfcal import ZP_CHECK_KAPPA, zp_check_sigma, zp_disagree
 from ..vizier import VizierUnreachable
 from .base import Context, StepError
 from .photometry import ladder_px, reference_aperture
@@ -55,7 +56,8 @@ SECTIONS = ("calibrate",)
 
 log = logger.getChild(NAME)
 
-METHODS = ("broeg", "broeg_zp", "zeropoint", "selfcal")
+METHODS = ("broeg", "broeg_zp", "zeropoint", "selfcal", "selfcal_zp")
+CATALOG_METHODS = ("broeg_zp", "zeropoint", "selfcal_zp")   # fetch the catalog
 DETECTOR_FULL_SCALE = 65535.0  # 16-bit full well; [calibrate] saturation overrides
 SAT_PEAK_FRAC = 0.8          # exclude stars peaking above this x full scale
 MIN_SEPARATION_PX = 20.0     # blend guard between master-list stars
@@ -295,7 +297,7 @@ def run(ctx: Context) -> dict:
     if regime == "drifting" and method in ("broeg", "broeg_zp"):
         raise StepError(
             f"method {method!r} needs a common-star ensemble but the field "
-            f"drifts {drift:.0f} px — use zeropoint or selfcal")
+            f"drifts {drift:.0f} px — use zeropoint, selfcal or selfcal_zp")
 
     # ---- tracked: master list + dense matrix -------------------------------
     matrix = np.empty((n_ap, 0, n_time))
@@ -404,7 +406,7 @@ def run(ctx: Context) -> dict:
     cat_mag_comp = np.full(int(kept.sum()), np.nan)
     cat_err_comp = np.full(int(kept.sum()), np.nan)
     cat_color_comp = np.full(int(kept.sum()), np.nan)
-    if method in ("broeg_zp", "zeropoint"):
+    if method in CATALOG_METHODS:
         catalog = _fetch_catalog(ctx, per_frame, band)
         if catalog is None or len(catalog) < MIN_ZP_STARS:
             raise StepError(
@@ -415,38 +417,20 @@ def run(ctx: Context) -> dict:
         _check_catalog_wcs(catalog, per_frame, tol_arcsec, search_arcsec,
                            ref_ap, jds, wcs_notes)
         if regime == "tracked" and int(kept.sum()):
-            comps_sky_pos = SkyCoord(comp_radec[kept][:, 0] * u.deg,
-                                     comp_radec[kept][:, 1] * u.deg)
-            cat_pos = SkyCoord(np.asarray(catalog["ra"], float) * u.deg,
-                               np.asarray(catalog["dec"], float) * u.deg)
-            idx, sep, _ = comps_sky_pos.match_to_catalog_sky(cat_pos)
-            ok = sep.arcsec < tol_arcsec
-            cat_mag_comp[ok] = np.asarray(catalog["mag"], float)[idx[ok]]
-            cat_err_comp[ok] = np.asarray(catalog["mag_err"], float)[idx[ok]]
-            if "color" in catalog.colnames:
-                cat_color_comp[ok] = np.asarray(catalog["color"], float)[idx[ok]]
+            cat_mag_comp, cat_err_comp, cat_color_comp = _match_catalog(
+                comp_radec[kept], catalog, tol_arcsec)
             log.info("%d/%d comps carry a catalog magnitude",
-                     int(ok.sum()), int(kept.sum()))
+                     int(np.isfinite(cat_mag_comp).sum()), int(kept.sum()))
+        if method == "selfcal_zp" and cfg.color_term:
+            log.warning(
+                "color_term is not applied by selfcal_zp: its catalog level is "
+                "one median over the network's catalog stars, whose colour "
+                "spread goes into the anchor's error")
     n_cat_comps = int(np.isfinite(cat_mag_comp).sum())
 
-    # ---- zero points ---------------------------------------------------------
-    zp = np.full((n_ap, n_time), np.nan)
-    zp_err = np.full((n_ap, n_time), np.nan)
-    n_used = np.zeros(n_time, dtype=int)
-    color_coeff = np.zeros(n_ap)
-    chain_info = None
-    if method in ("broeg_zp", "zeropoint") and regime == "tracked":
-        comp_flux_kept = matrix[:, kept, :]
-        m_inst = instrumental_mag(comp_flux_kept)
-        m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px, fwhm, params,
-                       comp_trail)
-        valid_pf = np.isfinite(m_inst[ref_ap]).T
-        zp, zp_err, n_used, color_coeff, _good = zeropoints_matrix(
-            m_inst, m_err, cat_mag_comp, cat_err_comp, valid_pf,
-            color=cat_color_comp, color_term=cfg.color_term,
-            robust=cfg.zp_robust, kappa=KAPPA, min_stars=MIN_ZP_STARS,
-            ref_ap=ref_ap)
-    elif method == "zeropoint":                      # drifting: detect mode
+    # the drifting regime works on each frame's own detections (zeropoint
+    # matches them to the catalog, selfcal chains them)
+    if regime == "drifting":
         use = [~p["near_target"] & ~p["near_edge"] & (p["peak"] <= sat_cut)
                & (_edge_dist(p["xy"], fov[0], fov[1]) >= edge_px
                   if min(fov) else True)
@@ -454,35 +438,63 @@ def run(ctx: Context) -> dict:
         det_radec = [p["radec"][u] for p, u in zip(per_frame, use)]
         det_flux = [p["flux"][u] for p, u in zip(per_frame, use)]
         det_sky = [p["sky"][u] for p, u in zip(per_frame, use)]
-        zp, zp_err, n_used, C_glob, _zp_used, cat_counts = zeropoints_detections(
-            det_radec, det_flux, det_sky,
-            np.column_stack([np.asarray(catalog["ra"], float),
-                             np.asarray(catalog["dec"], float)]),
-            np.asarray(catalog["mag"], float),
-            np.asarray(catalog["mag_err"], float),
-            radii_px, fwhm, params, tol_arcsec,
-            cat_color=(np.asarray(catalog["color"], float)
-                       if "color" in catalog.colnames else None),
-            color_term=cfg.color_term, robust=cfg.zp_robust,
-            kappa=KAPPA, min_stars=MIN_ZP_STARS, ref_ap=ref_ap)
-        color_coeff = np.full(n_ap, C_glob)
-        chain_info = ("catalog", cat_counts)
-    elif method == "selfcal":
+
+    # ---- zero points ---------------------------------------------------------
+    zp = np.full((n_ap, n_time), np.nan)
+    zp_err = np.full((n_ap, n_time), np.nan)
+    n_used = np.zeros(n_time, dtype=int)
+    color_coeff = np.zeros(n_ap)
+    chain_info = None
+    # per-frame catalog zero points: the calibration of broeg_zp/zeropoint,
+    # the check of selfcal_zp
+    zp_cat = zp_cat_err = None
+    n_cat = np.zeros(n_time, dtype=int)
+    if catalog is not None:
+        color_term = bool(cfg.color_term) and method != "selfcal_zp"
         if regime == "tracked":
             comp_flux_kept = matrix[:, kept, :]
-            m_inst = instrumental_mag(comp_flux_kept)[ref_ap].T   # (t, star)
+            m_inst = instrumental_mag(comp_flux_kept)
+            m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px, fwhm, params,
+                           comp_trail)
+            valid_pf = np.isfinite(m_inst[ref_ap]).T
+            zp_cat, zp_cat_err, n_cat, cat_coeff, _good = zeropoints_matrix(
+                m_inst, m_err, cat_mag_comp, cat_err_comp, valid_pf,
+                color=cat_color_comp, color_term=color_term,
+                robust=cfg.zp_robust, kappa=KAPPA, min_stars=MIN_ZP_STARS,
+                ref_ap=ref_ap)
+        else:                                        # drifting: detect mode
+            zp_cat, zp_cat_err, n_cat, C_glob, _zp_used, cat_counts = \
+                zeropoints_detections(
+                    det_radec, det_flux, det_sky,
+                    np.column_stack([np.asarray(catalog["ra"], float),
+                                     np.asarray(catalog["dec"], float)]),
+                    np.asarray(catalog["mag"], float),
+                    np.asarray(catalog["mag_err"], float),
+                    radii_px, fwhm, params, tol_arcsec,
+                    cat_color=(np.asarray(catalog["color"], float)
+                               if "color" in catalog.colnames else None),
+                    color_term=color_term, robust=cfg.zp_robust,
+                    kappa=KAPPA, min_stars=MIN_ZP_STARS, ref_ap=ref_ap)
+            cat_coeff = np.full(n_ap, C_glob)
+            if method == "zeropoint":
+                chain_info = ("catalog", cat_counts)
+        if method in ("broeg_zp", "zeropoint"):
+            zp, zp_err, n_used, color_coeff = zp_cat, zp_cat_err, n_cat, cat_coeff
+
+    anchor = None
+    if method in ("selfcal", "selfcal_zp"):
+        if regime == "tracked":
+            comp_flux_kept = matrix[:, kept, :]
+            m_all = instrumental_mag(comp_flux_kept)      # (ap, star, t)
+            m_inst = m_all[ref_ap].T                      # (t, star)
             m_err = _m_err(comp_flux_kept, comp_sky[kept], radii_px,
                            fwhm, params, comp_trail)[ref_ap].T
-            _M, zp_frame, n_used, frame_piece, _ = ubercal_fixed(
+            M_star, zp_frame, n_used, frame_piece, star_piece = ubercal_fixed(
                 m_inst, m_err, np.isfinite(m_inst), return_pieces=True)
+            obs_t, obs_s = np.nonzero(np.isfinite(m_inst))
+            obs_frame, obs_m_ap = obs_t, m_all[:, obs_s, obs_t].T
+            star_cat = cat_mag_comp
         else:
-            use = [~p["near_target"] & ~p["near_edge"] & (p["peak"] <= sat_cut)
-                   & (_edge_dist(p["xy"], fov[0], fov[1]) >= edge_px
-                      if min(fov) else True)
-                   for p in per_frame]
-            det_radec = [p["radec"][u] for p, u in zip(per_frame, use)]
-            det_flux = [p["flux"][u] for p, u in zip(per_frame, use)]
-            det_sky = [p["sky"][u] for p, u in zip(per_frame, use)]
             assign, n_glob, counts, gradec = chain_detections(
                 [r[:, 0] for r in det_radec], [r[:, 1] for r in det_radec],
                 tol_arcsec)
@@ -496,7 +508,7 @@ def run(ctx: Context) -> dict:
                     f">= {MIN_CHAIN_FRAMES} frames; cannot solve the ubercal")
             log.info("chained %d detections into %d persistent stars",
                      n_glob, n_star)
-            f_rows, s_rows, m_vals, w_vals = [], [], [], []
+            f_rows, s_rows, m_vals, w_vals, m_ap_rows = [], [], [], [], []
             n_pix_ref = np.pi * radii_px[ref_ap] ** 2
             r_in = np.maximum(radii_px.max(axis=0), 5.0 * fwhm)
             n_ann = np.maximum(
@@ -520,29 +532,55 @@ def run(ctx: Context) -> dict:
                 s_rows.append(gid[sel][ok])
                 m_vals.append(minst[ok])
                 w_vals.append(1.0 / merr[ok])
-            M_chain, zp_frame, keep_obs, frame_piece, _ = ubercal_solve(
+                m_ap_rows.append(instrumental_mag(det_flux[i][sel][ok, :n_ap]))
+            M_star, zp_frame, keep_obs, frame_piece, star_piece = ubercal_solve(
                 np.concatenate(f_rows), np.concatenate(s_rows),
                 np.concatenate(m_vals), np.concatenate(w_vals),
                 n_star, n_time, return_pieces=True)
             n_used = np.bincount(np.concatenate(f_rows)[keep_obs],
                                  minlength=n_time)
+            obs_frame = np.concatenate(f_rows)[keep_obs]
+            obs_m_ap = np.concatenate(m_ap_rows)[keep_obs]
+            star_cat = (_match_catalog(gradec[keep_chain], catalog, tol_arcsec)[0]
+                        if catalog is not None else np.full(n_star, np.nan))
             chain_info = ("chained", counts[keep_chain], gradec[keep_chain],
-                          M_chain)
+                          M_star, star_cat)
         n_pieces = int(frame_piece.max()) + 1
-        zp_frame, dropped = keep_largest_piece(zp_frame, frame_piece)
+        if method == "selfcal":
+            zp_frame, dropped = keep_largest_piece(zp_frame, frame_piece)
+            if dropped:
+                log.warning(
+                    "The self-calibration network falls apart into %d pieces "
+                    "that share no star (a gap longer than the field takes to "
+                    "cross the detector?). Kept the largest, %d frames (%s); "
+                    "dropped %s. A relative method cannot tell the offset "
+                    "between pieces; selfcal_zp anchors each piece to the "
+                    "catalog, zeropoint calibrates every frame against it",
+                    n_pieces, int((frame_piece == 0).sum()),
+                    _ut_span(jds[frame_piece == 0]),
+                    "; ".join(f"{len(d)} frames ({_ut_span(jds[d])})"
+                              for d in dropped))
+        else:
+            zp_frame, dropped, anchor = _anchor_network(
+                zp_frame, frame_piece, M_star, star_piece, star_cat, jds,
+                str(catalog.meta.get("catalog", "catalog")))
         if dropped:
             n_used[np.concatenate(dropped)] = 0
-            log.warning(
-                "The self-calibration network falls apart into %d pieces that "
-                "share no star (a gap longer than the field takes to cross the "
-                "detector?). Kept the largest, %d frames (%s); dropped %s. A "
-                "relative method cannot tell the offset between pieces; "
-                "zeropoint calibrates every frame against the catalog",
-                n_pieces, int((frame_piece == 0).sum()),
-                _ut_span(jds[frame_piece == 0]),
-                "; ".join(f"{len(d)} frames ({_ut_span(jds[d])})" for d in dropped))
-        zp[ref_ap] = -zp_frame                # mag_cal = m_inst + zp
-        zp_err[ref_ap] = np.where(np.isfinite(zp_frame), 0.0, np.nan)
+        # the ubercal ties the frames at the reference aperture; the other
+        # apertures add the frame's aperture correction, measured on the
+        # same stars (mag_cal = m_inst + zp)
+        ap_corr, ap_corr_err, n_apcorr = aperture_corrections(
+            obs_frame, obs_m_ap, ref_ap, n_time, min_stars=MIN_ZP_STARS)
+        zp = ap_corr - zp_frame[None, :]
+        zp_err = np.where(np.isfinite(zp), ap_corr_err, np.nan)
+        live = np.isfinite(zp_frame)
+        log.info("aperture corrections to rung %d measured on a median of %d "
+                 "stars per frame; %d of %d rungs have one in every frame",
+                 ref_ap, int(np.median(n_apcorr[live])) if live.any() else 0,
+                 int(np.isfinite(zp[:, live]).all(axis=1).sum()), n_ap)
+        if anchor is not None:
+            anchor["check"] = _zp_check(zp_cat, zp_cat_err, n_cat, zp, zp_err,
+                                        ref_ap)
 
     if method in ("broeg_zp", "zeropoint") and np.isfinite(zp[ref_ap]).sum() < 2:
         why = wcs_notes.get("catalog") or wcs_notes.get("frames")
@@ -569,7 +607,7 @@ def run(ctx: Context) -> dict:
             m_comp = instrumental_mag(matrix[ref_ap][kept_ids])   # (n_kept, t)
             with np.errstate(invalid="ignore"):
                 med = np.nanmedian(m_comp, axis=1)
-            need_cat = method in ("broeg_zp", "zeropoint")
+            need_cat = method in CATALOG_METHODS
             cand_ok = np.isfinite(med)
             if need_cat:
                 cand_ok &= np.isfinite(cat_mag_comp)
@@ -597,15 +635,20 @@ def run(ctx: Context) -> dict:
                         "catalog_mag": float(catalog["mag"][k]),
                         "kind": "catalog"}
         elif chain_info is not None and chain_info[0] == "chained":
-            counts_c, gradec_c, M_chain = chain_info[1], chain_info[2], chain_info[3]
+            counts_c, gradec_c, M_chain, cat_c = chain_info[1:5]
             cand_ok = counts_c >= max(MIN_ZP_STARS, min(10, n_time))
+            need_cat = method == "selfcal_zp"
+            if need_cat:
+                cand_ok &= np.isfinite(cat_c)
             k = _closest(M_chain, tmag, cand_ok)
             if k is not None:
                 radec_k = (float(gradec_c[k, 0]), float(gradec_c[k, 1]))
                 series = _detection_series(per_frame, radec_k, tol_arcsec, n_ap)
                 info = {"comp_id": -1, "matrix_col": -1,
                         "ra": radec_k[0], "dec": radec_k[1],
-                        "catalog_mag": float("nan"), "kind": "relative"}
+                        "catalog_mag": (float(cat_c[k]) if need_cat
+                                        else float("nan")),
+                        "kind": "catalog" if need_cat else "relative"}
         if info is not None:
             control_meta[slug] = info
             # m_inst: the reference aperture (brightness match, humans);
@@ -649,12 +692,13 @@ def run(ctx: Context) -> dict:
                 "kept": False, "drop_reason": "near_target", "near_target": True,
             })
     elif chain_info is not None and chain_info[0] == "chained":
-        counts_c, gradec_c, M_chain = chain_info[1], chain_info[2], chain_info[3]
+        counts_c, gradec_c, cat_c = chain_info[1], chain_info[2], chain_info[4]
         for j in range(len(counts_c)):
             rows.append({
                 "comp_id": j, "ra": float(gradec_c[j, 0]),
                 "dec": float(gradec_c[j, 1]),
-                "cat_mag": np.nan, "cat_mag_err": np.nan, "cat_color": np.nan,
+                "cat_mag": float(cat_c[j]), "cat_mag_err": np.nan,
+                "cat_color": np.nan,
                 "variability_index": np.nan, "weight": np.nan,
                 "peak_max": np.nan, "edge_min_px": np.nan,
                 "kept": True, "drop_reason": "", "near_target": False,
@@ -683,7 +727,13 @@ def run(ctx: Context) -> dict:
 
     target_color = (float(np.nanmedian(np.asarray(catalog["color"], float)))
                     if (catalog is not None and "color" in catalog.colnames
-                        and cfg.color_term) else np.nan)
+                        and cfg.color_term and method != "selfcal_zp")
+                    else np.nan)
+    # selfcal_zp: each frame's catalog level, and the per-frame catalog
+    # zero points that check it
+    anchored = {} if anchor is None else {
+        "zp_anchor": anchor["C_frame"], "zp_anchor_err": anchor["C_err_frame"],
+        "zp_catalog": zp_cat, "zp_catalog_err": zp_cat_err, "n_catalog": n_cat}
     np.savez_compressed(
         ctx.store.prepare("calib/matrix.npz"),
         comp_flux=matrix[:, kept, :] if regime == "tracked" else
@@ -698,11 +748,18 @@ def run(ctx: Context) -> dict:
         target_color=target_color, ref_ap=ref_ap,
         files=np.array(files, dtype=str), jd=jds,
         regime=np.array(regime), method=np.array(method),
+        **anchored,
     )
 
+    zp_table = Table({"file": files, "zp": zp[ref_ap], "zp_err": zp_err[ref_ap],
+                      "n_used": n_used, "method": [method] * n_time})
+    if anchor is not None:
+        zp_table["zp_anchor"] = anchor["C_frame"]
+        zp_table["zp_catalog"] = zp_cat[ref_ap]
+        zp_table["zp_catalog_err"] = zp_cat_err[ref_ap]
+        zp_table["n_catalog"] = n_cat
     ctx.store.write_table(
-        Table({"file": files, "zp": zp[ref_ap], "zp_err": zp_err[ref_ap],
-               "n_used": n_used, "method": [method] * n_time}),
+        zp_table,
         "calib/zeropoints.ecsv", step=NAME, config_hash=cfg_hash,
         inputs=["phot/sources.npz"])
     ctx.store.write_table(
@@ -731,19 +788,112 @@ def run(ctx: Context) -> dict:
         int(len(comps_table)) if len(comps_table) else 0,
         "n_controls": len(control_meta),
     }
-    if method in ("broeg_zp", "zeropoint"):
+    if catalog is not None:
         metrics["catalog"] = str(catalog.meta.get("catalog", "?"))
         if "catalog_offset_arcsec" in wcs_notes:
             metrics["wcs_catalog_offset_arcsec"] = wcs_notes["catalog_offset_arcsec"]
+    if method in ("broeg_zp", "zeropoint"):
         metrics["median_zp_err"] = round(float(np.nanmedian(zp_err[ref_ap])), 4)
         if cfg.color_term:
             metrics["color_coeff"] = round(float(color_coeff[ref_ap]), 4)
-    if method == "selfcal":
+    if method in ("selfcal", "selfcal_zp"):
         metrics["network_pieces"] = n_pieces
         metrics["frames_dropped"] = int(sum(len(d) for d in dropped))
+    if anchor is not None:
+        metrics["zp_anchor"] = round(anchor["C"], 4)
+        metrics["zp_anchor_err"] = round(anchor["C_err"], 4)
+        metrics["anchor_stars"] = anchor["n_stars"]
+        for key in ("median_mmag", "rms_mmag", "n_disagree"):
+            if key in anchor["check"]:
+                metrics[f"zp_check_{key}"] = anchor["check"][key]
     if regime == "tracked":
         metrics["n_variable_rejected"] = int((reasons == "variable").sum())
     return metrics
+
+
+def _match_catalog(radec, catalog, tol_arcsec):
+    """Catalog ``(mag, mag_err, color)`` of each position (``(n, 2)`` RA/Dec
+    in degrees), NaN where no catalog star lies within ``tol_arcsec``."""
+    n = len(radec)
+    mag, err, color = (np.full(n, np.nan) for _ in range(3))
+    if n == 0 or catalog is None or len(catalog) == 0:
+        return mag, err, color
+    pos = SkyCoord(np.asarray(radec)[:, 0] * u.deg, np.asarray(radec)[:, 1] * u.deg)
+    cat_pos = SkyCoord(np.asarray(catalog["ra"], float) * u.deg,
+                       np.asarray(catalog["dec"], float) * u.deg)
+    idx, sep, _ = pos.match_to_catalog_sky(cat_pos)
+    ok = sep.arcsec < tol_arcsec
+    mag[ok] = np.asarray(catalog["mag"], float)[idx[ok]]
+    err[ok] = np.asarray(catalog["mag_err"], float)[idx[ok]]
+    if "color" in catalog.colnames:
+        color[ok] = np.asarray(catalog["color"], float)[idx[ok]]
+    return mag, err, color
+
+
+def _anchor_network(zp_frame, frame_piece, M, star_piece, star_cat, jds, name):
+    """``selfcal_zp``: put each piece of the self-calibrated network on the
+    catalog system (:func:`calib.ubercal.anchor_pieces`). Returns the
+    anchored ``zp_frame`` (NaN in pieces with too few catalog stars), the
+    dropped pieces' frame indices, and the anchor record."""
+    C, C_err, n = anchor_pieces(M, star_piece, star_cat, min_stars=MIN_ZP_STARS)
+    if not np.isfinite(C).any():
+        raise StepError(
+            f"selfcal_zp: no part of the star network has >= {MIN_ZP_STARS} "
+            f"{name} stars ({int(n.max()) if n.size else 0} at most) to set its "
+            f"catalog level — use selfcal (relative), or force a denser "
+            f"[calibrate] catalog")
+    live = frame_piece >= 0
+    C_frame = np.full(len(zp_frame), np.nan)
+    C_err_frame = np.full(len(zp_frame), np.nan)
+    C_frame[live] = C[frame_piece[live]]
+    C_err_frame[live] = C_err[frame_piece[live]]
+    n_pieces = len(C)
+    if n_pieces > 1:
+        log.info("The self-calibration network falls apart into %d pieces that "
+                 "share no star; each is put on the %s level separately",
+                 n_pieces, name)
+    for k in np.flatnonzero(np.isfinite(C)):
+        frames_k = frame_piece == k
+        log.info("%s level%s: %+.3f +- %.3f mag from %d stars (%d frames, %s)",
+                 name, f" of piece {k + 1}" if n_pieces > 1 else "", C[k],
+                 C_err[k], n[k], int(frames_k.sum()), _ut_span(jds[frames_k]))
+    dropped = [np.flatnonzero(frame_piece == k)
+               for k in np.flatnonzero(~np.isfinite(C))]
+    if dropped:
+        log.warning(
+            "%d piece(s) of the self-calibration network have fewer than %d %s "
+            "stars and get no catalog level: dropped %s",
+            len(dropped), MIN_ZP_STARS, name,
+            "; ".join(f"{len(d)} frames ({_ut_span(jds[d])})" for d in dropped))
+    return zp_frame - C_frame, dropped, {
+        "C_frame": C_frame, "C_err_frame": C_err_frame,
+        "C": float(C[np.isfinite(C)][0]),
+        "C_err": float(C_err[np.isfinite(C)][0]),
+        "n_stars": int(n[np.isfinite(C)][0])}
+
+
+def _zp_check(zp_cat, zp_cat_err, n_cat, zp, zp_err, ref_ap):
+    """``selfcal_zp``'s check at the reference aperture: the per-frame
+    catalog zero point minus the anchored self-calibrated one. Logs and
+    returns its median and rms (mmag) and how many frames differ by more
+    than ``ZP_CHECK_KAPPA`` sigma (the lightcurve step flags them in the
+    reported aperture)."""
+    d = zp_cat[ref_ap] - zp[ref_ap]
+    ok = np.isfinite(d)
+    if not ok.any():
+        log.warning("selfcal_zp: no frame has >= %d catalog stars of its own, so "
+                    "the frame-by-frame catalog check is empty", MIN_ZP_STARS)
+        return {"n_frames": 0}
+    off = zp_disagree(d, zp_check_sigma(zp_cat_err[ref_ap], n_cat, zp_err[ref_ap]))
+    out = {"n_frames": int(ok.sum()),
+           "median_mmag": round(1000 * float(np.median(d[ok])), 1),
+           "rms_mmag": round(1000 * float(np.sqrt(np.mean(d[ok] ** 2))), 1),
+           "n_disagree": int(off.sum())}
+    log.info("catalog minus self-calibrated zero point (rung %d, %d frames): "
+             "median %+.1f mmag, rms %.1f mmag; %d frame(s) off by more than "
+             "%.0f sigma", ref_ap, out["n_frames"], out["median_mmag"],
+             out["rms_mmag"], out["n_disagree"], ZP_CHECK_KAPPA)
+    return out
 
 
 def _ut_span(jd):

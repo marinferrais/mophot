@@ -5,8 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from mophot.calib.ubercal import (chain_detections, keep_largest_piece, network_pieces,
-                                 ubercal_fixed, ubercal_solve)
+from mophot.calib.ubercal import (anchor_pieces, aperture_corrections,
+                                  chain_detections, keep_largest_piece,
+                                  network_pieces, ubercal_fixed, ubercal_solve)
 
 
 def test_chain_detections_links_stars_and_isolates_movers():
@@ -145,3 +146,81 @@ def test_ubercal_keeps_a_drifting_chain_whole(seed):
     assert keep.mean() > 0.95
     assert set(frame_piece) == {0}
     assert zp_frame == pytest.approx(zp_true - zp_true.mean(), abs=0.01)
+
+
+RADII = np.array([1.5, 2.5, 4.0, 6.0])        # px; the reference is 4 px
+REF = 2
+
+
+def _growth(sigma):
+    """(n_ap, n_time) fraction of a Gaussian star's light inside each radius."""
+    return 1.0 - np.exp(-RADII[:, None] ** 2 / (2.0 * np.asarray(sigma)[None, :] ** 2))
+
+
+def _frames_of_stars(rng, sigma, m_total, noise):
+    """Observations of every star in every frame: (f_rows, m_ap)."""
+    n_time, n_star = len(sigma), len(m_total)
+    frac = _growth(sigma)                                   # (n_ap, t)
+    f = np.repeat(np.arange(n_time), n_star)
+    m = (np.tile(m_total, n_time)[:, None]
+         - 2.5 * np.log10(frac[:, f]).T
+         + rng.normal(0.0, 1.0, (f.size, len(RADII))) * np.tile(noise, n_time)[:, None])
+    return f, m
+
+
+def test_aperture_corrections_follow_the_seeing():
+    rng = np.random.default_rng(5)
+    sigma = np.linspace(0.8, 1.8, 12)                      # seeing worsens
+    m_total = rng.uniform(11.0, 15.0, 40)
+    f, m = _frames_of_stars(rng, sigma, m_total, np.full(40, 0.003))
+    corr, err, n_stars = aperture_corrections(f, m, REF, len(sigma))
+    frac = _growth(sigma)
+    # a star measured in aperture a, plus corr[a], reads as in the reference
+    assert corr == pytest.approx(2.5 * np.log10(frac / frac[REF]), abs=0.003)
+    assert (corr[REF] == 0).all() and (err[REF] == 0).all()
+    assert (err[[0, 1, 3]] > 0).all() and (err < 0.003).all()
+    assert (n_stars == 20).all()                           # the brighter half
+
+
+def test_aperture_corrections_use_the_brighter_half():
+    """Faint stars carry sky noise and their own biases in small apertures
+    (a neighbour's wing, a sky-annulus error): the median runs over the
+    brighter half."""
+    rng = np.random.default_rng(6)
+    sigma = np.full(5, 1.2)
+    m_total = np.r_[np.linspace(11.0, 12.0, 6), np.linspace(16.0, 17.0, 6)]
+    f, m = _frames_of_stars(rng, sigma, m_total, np.zeros(12))
+    m[np.tile(m_total, 5) > 15.0, 0] += 0.3                # faint: biased rung 0
+    corr, _, _ = aperture_corrections(f, m, REF, 5)
+    frac = _growth(sigma)
+    assert corr[0] == pytest.approx(2.5 * np.log10(frac[0] / frac[REF]), abs=1e-9)
+
+
+def test_aperture_corrections_need_enough_stars():
+    rng = np.random.default_rng(7)
+    sigma = np.full(3, 1.2)
+    f, m = _frames_of_stars(rng, sigma, rng.uniform(11, 14, 5), np.full(5, 0.002))
+    keep = (f != 1) | (np.arange(f.size) % 5 < 2)          # frame 1: two stars
+    m[f == 2, 3] = np.nan                                  # frame 2: rung 3 unmeasured
+    corr, err, n_stars = aperture_corrections(f[keep], m[keep], REF, 4)
+    assert n_stars.tolist() == [3, 0, 3, 0]                # frame 3: no stars at all
+    assert np.isnan(corr[[0, 1, 3]][:, [1, 3]]).all()
+    assert np.isnan(corr[3, 2]) and np.isfinite(corr[:3, 2]).all()
+    # the reference aperture needs no correction, even without stars
+    assert (corr[REF] == 0).all() and (err[REF] == 0).all()
+
+
+def test_anchor_pieces_puts_each_piece_on_the_catalog():
+    rng = np.random.default_rng(8)
+    cat = rng.uniform(12.0, 16.0, 30)
+    piece = np.repeat([0, 1, 2], 10)
+    # the relative solution: each piece off the catalog by its own constant
+    M = cat - np.array([25.0, 24.6, 25.3])[piece] + rng.normal(0, 0.01, 30)
+    cat_seen = cat.copy()
+    cat_seen[20:28] = np.nan                     # piece 2: two catalog stars
+    cat_seen[3] += 1.0                           # a wrong catalog magnitude
+    C, C_err, n = anchor_pieces(M, piece, cat_seen)
+    assert n.tolist() == [10, 10, 2]
+    assert C[:2] == pytest.approx([25.0, 24.6], abs=0.01)
+    assert np.isnan(C[2]) and np.isnan(C_err[2])
+    assert (C_err[:2] > 0).all() and (C_err[:2] < 0.01).all()

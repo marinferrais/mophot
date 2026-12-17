@@ -72,13 +72,29 @@ one computes its numbers):
 | `broeg_zp` | common-star ensemble | one global catalog ZP | shape of `broeg` + a calibrated level |
 | `zeropoint` | catalog stars, per frame | per-frame catalog ZP | absolute photometry; sparse/variable comps |
 | `selfcal` | all persistent stars (ubercal) | none (relative) | drifting fields without catalog coverage |
+| `selfcal_zp` | all persistent stars (ubercal) | one catalog level per night, checked frame by frame | drifting or sparse fields: the `selfcal` shape on a catalog level |
 
 The **field regime** is detected automatically from the WCS drift: on a
 *tracked* field a fixed star list is matched through every frame; on a
 *drifting* field (non-sidereal tracking) `zeropoint` matches each frame's
-detections to the catalog directly and `selfcal` chains detections into a
-star network. `broeg`/`broeg_zp` need common stars and refuse a drifting
-field loudly.
+detections to the catalog directly and `selfcal`/`selfcal_zp` chain
+detections into a star network. `broeg`/`broeg_zp` need common stars and
+refuse a drifting field loudly.
+
+**`selfcal_zp`** ties every frame to the others through all the stars they
+share (often ten times more than the catalog has), then sets the night's
+level with one median over the network's catalog stars: the curve has the
+`selfcal` shape and a calibrated level, with that level's error in
+`err_abs`. It also fits the per-frame catalog zero points, exactly as
+`zeropoint` does, as a check: the lightcurve gets `zp_catalog` and
+`zp_check` (catalog minus the zero point used) columns, points where the
+two disagree beyond their noise are flagged `ZP_DISAGREE`, and the
+metadata gives the check's median, rms, trend over the night and
+correlation with the target's curve. A check that follows the curve means
+one of the two calibrations puts a zero-point error into it. The check is
+as good as the catalog: with a handful of catalog stars per frame its
+noise is theirs, and it catches clouds and odd frames rather than slow
+drifts of a few mmag. `color_term` does not apply to `selfcal_zp`.
 
 Catalog knobs (`[calibrate]`): `catalog` forces one provider (`refcat2`,
 `gaia`, `gaia4`, `apass`, `ps1`, `sdss`); `solar_colors` keeps only solar-colour
@@ -270,7 +286,9 @@ Nothing is silently dropped: points carry `flags` (strings) and
 `flag_bits` (bitmask): `INVALID` 1, `CONTAMINATED` 2, `LOW_SNR` 4,
 `HIGH_AIRMASS` 8, `BAD_FWHM` 16, `POOR_ZP` 32, `TRAILED` 64,
 `REFINED_CENTROID` 128, `SUBTRACTED` 256 (a would-be-contaminated point
-rescued by star subtraction — see below). `HIGH_AIRMASS`/`BAD_FWHM`
+rescued by star subtraction — see below), `ZP_DISAGREE` 512 (`selfcal_zp`:
+the frame's catalog zero point is more than 4 sigma off the self-calibrated
+one, after removing the night's median difference). `HIGH_AIRMASS`/`BAD_FWHM`
 thresholds come from `[ingest] max_airmass` / `max_fwhm_factor` (0 = off);
 `LOW_SNR`/`POOR_ZP` from `[lightcurve] snr_min` / `max_zp_err`.
 
@@ -410,14 +428,15 @@ run-config defaults per instrument.
   a current phot_calib. When the sky offset turns around during the night,
   a meridian flip turned that one pixel error into opposite sky offsets.
 - *"method 'broeg' needs a common-star ensemble but the field drifts"* —
-  non-sidereal night: use `zeropoint` or `selfcal`.
+  non-sidereal night: use `zeropoint`, `selfcal` or `selfcal_zp`.
 - *"The self-calibration network falls apart into N pieces that share no
   star"* — on a drifting night with `selfcal`, a gap (clouds, a meridian
   flip) lasted longer than the field takes to cross the detector, so the
   frames before and after share no star and nothing ties their levels
   together. The largest piece is kept and the others are blanked (their
-  points have no magnitude); `zeropoint` calibrates every frame against
-  the catalog.
+  points have no magnitude); `selfcal_zp` puts each piece on the catalog
+  level instead, and `zeropoint` calibrates every frame against the
+  catalog.
 - *"median footprint overlap is N frame(s) < [subtract] min_dwell"* — the
   field drifts too fast for a clean template (a fast NEO crossing the FOV
   in a handful of frames): disable `[subtract]` and rely on the

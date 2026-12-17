@@ -77,10 +77,28 @@ def _zp_panel(ax, lc, t0):
                 ha="center", va="center", transform=ax.transAxes, fontsize=9)
         ax.set_axis_off()
         return
-    ax.plot(t, zp, ".-", ms=4, color="C2")
+    if "zp_catalog" in lc.colnames:
+        # selfcal_zp: the frame-by-frame catalog zero point it is checked
+        # against, and the frames where the two disagree
+        zp_cat = np.asarray(lc["zp_catalog"], dtype=float)
+        ax.plot(t, zp_cat, "o", ms=3, color="0.55", label="catalog, per frame")
+        off = (np.asarray(lc["flag_bits"], dtype=int) & 512) > 0
+        if off.any():
+            ax.plot(t[off], zp_cat[off], "x", ms=6, color="C3",
+                    label=f"disagree ({int(off.sum())})")
+    anchored = "zp_catalog" in lc.colnames
+    level = (f" (level {lc.meta['zp_single']:.3f} +- {lc.meta['zp_single_err']:.3f})"
+             if anchored and "zp_single" in lc.meta else "")
+    ax.plot(t, zp, ".-", ms=4, color="C2",
+            label=f"self-calibrated{level}" if anchored else None)
     if np.isfinite(zp_err).any():
         ax.fill_between(t, zp - zp_err, zp + zp_err, color="C2", alpha=0.2)
-    if "zp_single" in lc.meta:
+    if anchored:
+        # the level is the reference aperture's; this series includes the
+        # reported aperture's correction, so a line at the level would not
+        # sit on it
+        ax.legend(loc="best", fontsize=7)
+    elif "zp_single" in lc.meta:
         ax.axhline(lc.meta["zp_single"], color="C3", lw=1, ls="--",
                    label=f"single anchor {lc.meta['zp_single']:.3f}")
         ax.legend(loc="best", fontsize=7)

@@ -20,10 +20,17 @@ per-frame detections are first *chained* into a global star network by sky
 position — smooth drift keeps consecutive frames overlapping, which keeps
 the star-frame graph connected across the night.
 
+The solve uses one aperture, the reference one. A star measured in a
+smaller aperture loses a fraction of its light that changes with the seeing
+frame to frame; :func:`aperture_corrections` measures that change on the
+network's own stars, so the other apertures get zero points too.
+
 Pure library: numpy/scipy/astropy only, no file access.
 """
 
 from __future__ import annotations
+
+import warnings
 
 import numpy as np
 
@@ -264,3 +271,81 @@ def keep_largest_piece(zp_frame, frame_piece):
     dropped = [np.flatnonzero(frame_piece == k)
                for k in range(1, int(frame_piece.max()) + 1)]
     return zp_frame, dropped
+
+
+def aperture_corrections(f_rows, m_ap, ref_ap, n_time, min_stars=3):
+    """Per-frame aperture corrections, measured on the network's stars.
+
+    ``f_rows`` (n_obs,) is the frame of each observation and ``m_ap``
+    (n_obs, n_ap) its instrumental magnitude in every aperture. In each
+    frame, the correction to aperture ``a`` is the median of ``m_ref - m_a``
+    over the brighter half of the frame's stars (the faint ones add sky
+    noise in the large apertures), so a target measured in aperture ``a``
+    reads ``m_a + corr[a]`` on the reference aperture's scale.
+
+    Returns ``(corr, corr_err, n_stars)``: ``(n_ap, n_time)`` corrections and
+    their errors (standard error of a median, ``1.2533 * NMAD / sqrt(N)``),
+    and the number of stars used per frame. The reference aperture's
+    correction is 0 with no error; a frame with fewer than ``min_stars``
+    stars measured in an aperture gets NaN there.
+    """
+    f_rows = np.asarray(f_rows, dtype=int)
+    m_ap = np.asarray(m_ap, dtype=float)
+    n_ap = m_ap.shape[1]
+    corr = np.full((n_ap, n_time), np.nan)
+    err = np.full((n_ap, n_time), np.nan)
+    n_stars = np.zeros(n_time, dtype=int)
+    order = np.argsort(f_rows, kind="stable")
+    bounds = np.searchsorted(f_rows[order], np.arange(n_time + 1))
+    for t in range(n_time):
+        m = m_ap[order[bounds[t]:bounds[t + 1]]]
+        m = m[np.isfinite(m[:, ref_ap])]
+        if len(m) < min_stars:
+            continue
+        n_keep = max(min_stars, (len(m) + 1) // 2)
+        m = m[np.argsort(m[:, ref_ap], kind="stable")[:n_keep]]
+        d = m[:, ref_ap, None] - m                       # (n_keep, n_ap)
+        n_ok = np.isfinite(d).sum(axis=0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)   # all-NaN columns
+            med = np.nanmedian(d, axis=0)
+            nmad = 1.4826 * np.nanmedian(np.abs(d - med), axis=0)
+        ok = n_ok >= min_stars
+        corr[ok, t] = med[ok]
+        err[ok, t] = 1.2533 * nmad[ok] / np.sqrt(n_ok[ok])
+        n_stars[t] = len(m)
+    corr[ref_ap] = 0.0
+    err[ref_ap] = 0.0
+    return corr, err, n_stars
+
+
+def anchor_pieces(M, star_piece, cat_mag, min_stars=3):
+    """Catalog level of each piece of a relative solution (``selfcal_zp``).
+
+    ``M`` are the star magnitudes of :func:`ubercal_solve` (reference
+    aperture, the zero points' gauge), ``star_piece`` their piece and
+    ``cat_mag`` their catalog magnitudes (NaN where unmatched). A piece's
+    anchor is ``C = median(cat_mag - M)`` over its matched stars, so a star
+    reads ``M + C`` on the catalog system, and so does the target with
+    ``m_inst - ZP_frame + C``. Its error is the standard error of a median,
+    ``1.2533 * NMAD / sqrt(N)``: the catalog errors, colour terms and the
+    flat-field pattern all show up in the spread.
+
+    Returns ``(C, C_err, n)``, one value per piece; NaN for pieces with fewer
+    than ``min_stars`` matched stars.
+    """
+    M = np.asarray(M, dtype=float)
+    star_piece = np.asarray(star_piece, dtype=int)
+    delta = np.asarray(cat_mag, dtype=float) - M
+    n_pieces = int(star_piece.max()) + 1 if star_piece.size else 0
+    C = np.full(n_pieces, np.nan)
+    C_err = np.full(n_pieces, np.nan)
+    n = np.zeros(n_pieces, dtype=int)
+    for k in range(n_pieces):
+        d = delta[(star_piece == k) & np.isfinite(delta)]
+        n[k] = d.size
+        if d.size < min_stars:
+            continue
+        C[k] = float(np.median(d))
+        C_err[k] = 1.2533 * 1.4826 * float(np.median(np.abs(d - C[k]))) / np.sqrt(d.size)
+    return C, C_err, n

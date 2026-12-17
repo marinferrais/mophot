@@ -112,6 +112,31 @@ def test_selfcal_chained_mode(night, monkeypatch):
     assert len(comps) >= 8
 
 
+
+def test_selfcal_zp_chained_mode(night, monkeypatch):
+    config, work, truth = night
+    monkeypatch.setattr(calibrate_step, "_fetch_catalog",
+                        lambda ctx, per_frame, band: scene_catalog(truth, ZP_TRUE))
+    assert main(["run", str(config), "--set", "calibrate.method=selfcal_zp",
+                 "--from", "calibrate"]) == 0
+    metrics = json.loads((work / "manifest.json").read_text())["steps"]["calibrate"]["metrics"]
+    assert metrics["regime"] == "drifting"
+    assert metrics["anchor_stars"] >= 8               # chained stars in the catalog
+    assert metrics["zp_anchor_err"] < 0.01
+
+    lc, good = read_curve(work)
+    assert good.sum() >= 9
+    recovered = np.asarray(lc["mag"], dtype=float)[good]
+    injected = truth.target_mag_abs(ZP_TRUE)[good]
+    assert float(np.median(recovered - injected)) == pytest.approx(0.0, abs=0.03)
+    assert float(np.std(recovered - injected)) < 0.03
+    assert lc.meta["control_kind"] == "catalog"
+    assert abs(lc.meta["zp_check_median_mmag"]) < 20
+    assert lc.meta["zp_check_n_disagree"] == 0
+    comps = Table.read(work / "calib/comps.ecsv", format="ascii.ecsv")
+    assert np.isfinite(np.asarray(comps["cat_mag"], dtype=float)).sum() >= 8
+
+
 def test_broeg_refuses_a_drifting_field(night):
     config, work, truth = night
     assert main(["run", str(config), "--set", "calibrate.method=broeg",
