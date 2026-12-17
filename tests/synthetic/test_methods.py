@@ -212,6 +212,47 @@ def test_broeg_control_star_and_flags(night):
     assert (bits[np.array(empty)] == 0).all()
 
 
+def test_the_aperture_criterion_is_recorded_and_checked(night, caplog):
+    # 12 frames of a 15 min rotation: too fast for the 45 min local trend,
+    # so the frame-to-frame scatter decides, and the metadata and log say so
+    config, work, _ = night
+    assert main(["run", str(config), "--set", "calibrate.method=broeg",
+                 "--from", "calibrate"]) == 0
+    lc, _ = read_curve(work)
+    assert lc.meta["aperture_scatter"] == "p2p"
+    assert "aperture_window_min" not in lc.meta
+    assert "too fast or too sparse for the local window" in caplog.text
+    assert main(["run", str(config), "--set", "calibrate.method=broeg",
+                 "--set", "lightcurve.aperture_scatter=bogus",
+                 "--from", "lightcurve"]) == 1
+
+
+def test_the_errors_are_rescaled_by_the_recorded_noise_ratio(night, caplog):
+    # this night's config leaves the errors alone (12 frames of a 15 min
+    # rotation read as noise frame to frame), but still reports the ratio
+    config, work, _ = night
+    broeg = ["run", str(config), "--set", "calibrate.method=broeg"]
+    assert main([*broeg, "--from", "calibrate"]) == 0
+    lc, good = read_curve(work)
+    assert lc.meta["rescaled"] is False
+    ratio = lc.meta["noise_ratio"]
+    assert ratio > 0
+    assert lc.meta["scatter_robust_mmag"] > 0
+    assert "(errors rescaled)" not in caplog.text
+    err = np.asarray(lc["err_pho"], dtype=float)[good]
+
+    assert main([*broeg, "--set", "lightcurve.rescale_errors=true",
+                 "--from", "lightcurve"]) == 0
+    scaled, _ = read_curve(work)
+    assert scaled.meta["rescaled"] is True
+    assert scaled.meta["noise_ratio"] == ratio
+    assert "(errors rescaled)" in caplog.text
+    assert np.asarray(scaled["err_pho"], dtype=float)[good] == \
+        pytest.approx(err * ratio, rel=2e-3)
+    # leave the night as the other tests expect it
+    assert main([*broeg, "--from", "lightcurve"]) == 0
+
+
 def test_exports_are_written_and_parse(night):
     config, work, truth = night
     lc, good = read_curve(work)

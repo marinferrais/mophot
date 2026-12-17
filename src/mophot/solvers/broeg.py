@@ -2,9 +2,11 @@
 
 The ensemble approach: the artificial comparison lightcurve is built
 from the dense common-star matrix with Eloy's iterative weights; the best
-aperture is picked by differential scatter over the ``min_aperture_px``
-floor. Relative by construction — no absolute anchor (``broeg_zp`` adds
-one, ``solvers/zp.py``).
+aperture is the one whose differential curve has the lowest scatter
+(``rank_apertures``; with ``aperture_scatter = "p2p"`` Eloy's own
+``stddiff`` choice, as before) over the ``min_aperture_px`` floor.
+Relative by construction — no absolute anchor (``broeg_zp`` adds one,
+``solvers/zp.py``).
 """
 
 from __future__ import annotations
@@ -15,13 +17,14 @@ import numpy as np
 from eloy import flux as eloy_flux
 
 from ..noise import differential_error_budget
-from .base import Bundle, Curve, aperture_mask, make_control
+from .base import Bundle, Curve, aperture_mask, choose_aperture, make_control
 
 
 def broeg_diff(bundle: Bundle):
-    """The shared Broeg solve: ``(diffs, weights, best, bad)`` — the full
-    differential cube, the comp weights, the chosen aperture and the
-    unusable-frame mask (also the backbone of ``broeg_zp``)."""
+    """The shared Broeg solve: ``(diffs, weights, best, bad, chosen_by)`` —
+    the full differential cube, the comp weights, the chosen aperture, the
+    unusable-frame mask (also the backbone of ``broeg_zp``) and the
+    criterion that chose the aperture."""
     n_ap, n_comp, n_time = bundle.comp_flux.shape
     bad = (~bundle.valid
            | ~np.isfinite(bundle.tgt_flux[bundle.ref_ap])
@@ -38,15 +41,24 @@ def broeg_diff(bundle: Bundle):
         diffs, weights = eloy_flux.auto_diff(full, n_comp)
         ap_ok = aperture_mask(bundle.radii_px, bundle.min_aperture_px,
                               bundle.forced_ap)
-        idxs = np.where(ap_ok)[0]
-        best = int(idxs[eloy_flux.optimal_flux(diffs[idxs][:, n_comp],
-                                               method="stddiff")])
-    return diffs, weights, best, bad
+        chosen_by = "p2p"
+        if bundle.aperture_scatter == "local":
+            # the differential curve in magnitudes, without the frames
+            # filled in for auto_diff above
+            with np.errstate(divide="ignore", invalid="ignore"):
+                dmag = -2.5 * np.log10(diffs[:, n_comp].astype(float))
+            best, chosen_by = choose_aperture(
+                bundle, dmag, ~bad & ~bundle.contaminated, ap_ok)
+        if chosen_by == "p2p":                  # Eloy's choice, as before
+            idxs = np.where(ap_ok)[0]
+            best = int(idxs[eloy_flux.optimal_flux(diffs[idxs][:, n_comp],
+                                                   method="stddiff")])
+    return diffs, weights, best, bad, chosen_by
 
 
 def solve(bundle: Bundle) -> Curve:
     n_comp = bundle.comp_flux.shape[1]
-    diffs, weights, best, bad = broeg_diff(bundle)
+    diffs, weights, best, bad, chosen_by = broeg_diff(bundle)
 
     lc_flux = diffs[best, n_comp].astype(float).copy()
     lc_flux[bad] = np.nan
@@ -90,5 +102,6 @@ def solve(bundle: Bundle) -> Curve:
         best_ap=best, method="broeg/stddiff", calibrated=False,
         zp_used=nan.copy(), zp_err_used=nan.copy(), rescalable=True,
         control=control,
-        extras={"weights": w, "n_comps": n_comp},
+        extras={"weights": w, "n_comps": n_comp,
+                "aperture_scatter": chosen_by},
     )

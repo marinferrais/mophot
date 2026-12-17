@@ -15,8 +15,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from astropy.stats import biweight_scale
 
-from ..noise import NoiseParams
+from ..noise import NoiseParams, local_scatter
+
+# how a solver ranks the apertures it may report (lightcurve.aperture_scatter)
+APERTURE_SCATTER = ("local", "p2p")
+# "local" hands over to "p2p" when even the best aperture's local scatter is
+# this many times its point-to-point scatter: the curve varies faster than the
+# window. On the 19 2P/Encke TRAPPIST nights of 2026 the ratio is 0.74-1.27;
+# with a 0.5 h rotation of 0.2 mag added, 1.59-2.27.
+LOCAL_LEAK_RATIO = 1.5
 
 
 @dataclass
@@ -44,6 +53,9 @@ class Bundle:
     params: NoiseParams
     min_aperture_px: float = 0.0
     forced_ap: int | None = None  # comet mode: pin this rung, no scatter search
+    # how the reported aperture is ranked otherwise (rank_apertures)
+    aperture_scatter: str = "local"
+    aperture_window_min: float = 45.0
     # selfcal_zp: the catalog level of each frame's piece of the network and
     # its error, (n_time,), and the per-frame catalog zero points it is
     # checked against, (n_ap, n_time) and their calibrator counts (n_time,)
@@ -99,17 +111,61 @@ def aperture_mask(radii_px, min_aperture_px, forced_ap=None):
     return min_aperture_mask(radii_px, min_aperture_px)
 
 
-def best_by_scatter(cal_mag, ok, ap_ok):
-    """Aperture with the lowest point-to-point scatter of the clean curve."""
+def rank_apertures(cal_mag, ok, ap_ok, jd=None, criterion="p2p",
+                   window_min=45.0):
+    """``(aperture, criterion used)``: the aperture with the lowest scatter of
+    the clean curve, and which criterion decided ("local" or "p2p").
+
+    ``criterion`` "p2p": the standard deviation of consecutive differences.
+    It sees only the noise from one frame to the next, and a single bad
+    frame or a jump across a gap in the night weighs in squared.
+
+    "local": the robust scatter about a local quadratic trend over
+    ``window_min`` minutes (``noise.local_scatter``, needs ``jd``). It also
+    sees the noise slower than the cadence, which is what a period fit
+    feels: seeing-driven aperture losses, stars drifting through the
+    aperture. "p2p" decides instead when no aperture has enough points for
+    the window, or when even the best aperture's local scatter exceeds
+    ``LOCAL_LEAK_RATIO`` times its robust point-to-point scatter: the curve
+    then varies faster than the window can follow (a fast rotator), and the
+    residuals are the target's own signal, the same in every aperture."""
+    if criterion not in APERTURE_SCATTER:
+        raise ValueError(f"aperture criterion must be one of "
+                         f"{APERTURE_SCATTER}, not {criterion!r}")
     n_ap = cal_mag.shape[0]
+    if criterion == "local":
+        if jd is None:
+            raise ValueError("the local aperture criterion needs the times")
+        jd = np.asarray(jd, dtype=float)
+        score = np.full(n_ap, np.inf)
+        p2p = np.full(n_ap, np.inf)
+        for ap in range(n_ap):
+            sel = ok & np.isfinite(cal_mag[ap])
+            if ap_ok[ap] and int(sel.sum()) > 3:
+                s = local_scatter(jd[sel], cal_mag[ap][sel],
+                                  window_min / 1440.0)
+                if np.isfinite(s):
+                    score[ap] = s
+                    p2p[ap] = biweight_scale(np.diff(cal_mag[ap][sel])) \
+                        / np.sqrt(2)
+        if (np.isfinite(score).any()
+                and score.min() <= LOCAL_LEAK_RATIO * p2p.min()):
+            return int(np.argmin(score)), "local"
     scatter = np.full(n_ap, np.inf)
     for ap in range(n_ap):
         sel = ok & np.isfinite(cal_mag[ap])
         if ap_ok[ap] and int(sel.sum()) > 3:
             scatter[ap] = np.nanstd(np.diff(cal_mag[ap][sel])) / np.sqrt(2)
     if not np.isfinite(scatter).any():
-        return int(np.where(ap_ok)[0][0]) if ap_ok.any() else 0
-    return int(np.argmin(scatter))
+        return (int(np.where(ap_ok)[0][0]) if ap_ok.any() else 0), "p2p"
+    return int(np.argmin(scatter)), "p2p"
+
+
+def choose_aperture(bundle, cal_mag, ok, ap_ok):
+    """:func:`rank_apertures` with the bundle's criterion and window:
+    ``(aperture, criterion used)``."""
+    return rank_apertures(cal_mag, ok, ap_ok, bundle.jd,
+                          bundle.aperture_scatter, bundle.aperture_window_min)
 
 
 def instrumental_target(bundle):

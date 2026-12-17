@@ -3,7 +3,7 @@
 ``zeropoint`` (per-frame anchor): the target's instrumental magnitude plus
 that frame's catalog zero point (fit in the calibrate step, tracked or
 drifting) gives a calibrated apparent magnitude; the best aperture minimises
-the point-to-point scatter of the *calibrated* curve.
+the scatter of the *calibrated* curve (``rank_apertures``).
 
 ``broeg_zp`` (single anchor): the *shape* comes from the comp-cleaned Broeg
 differential curve; only its absolute level is set by the catalog —
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Bundle, Curve, aperture_mask, best_by_scatter, \
+from .base import Bundle, Curve, aperture_mask, choose_aperture, \
     control_on_zp, instrumental_target, make_control
 from .broeg import solve as broeg_solve
 
@@ -47,7 +47,7 @@ def solve_zeropoint(bundle: Bundle) -> Curve:
     ok = bundle.valid & ~bundle.contaminated
     ap_ok = aperture_mask(bundle.radii_px, bundle.min_aperture_px,
                           bundle.forced_ap)
-    best = best_by_scatter(cal, ok, ap_ok)
+    best, chosen_by = choose_aperture(bundle, cal, ok, ap_ok)
 
     mag = cal[best].copy()
     mag[~bundle.valid] = np.nan
@@ -66,7 +66,8 @@ def solve_zeropoint(bundle: Bundle) -> Curve:
         zp_used=bundle.zp[best], zp_err_used=bundle.zp_err[best],
         rescalable=False,
         control=_control_calibrated(bundle, best),
-        extras={"color_coeff": float(bundle.color_coeff[best])},
+        extras={"color_coeff": float(bundle.color_coeff[best]),
+                "aperture_scatter": chosen_by},
     )
 
 

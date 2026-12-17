@@ -18,12 +18,13 @@ from ..config import config_hash, target_slug
 from ..exports import binned_curve, write_alcdef, write_npz, write_rst
 from ..logs import logger
 from ..naming import stem_for
-from ..noise import (NoiseParams, point_to_point_scatter, red_noise_beta,
+from ..noise import (NoiseParams, noise_ratio, point_to_point_scatter,
+                     red_noise_beta, robust_point_to_point_scatter,
                      scintillation_rms)
 from ..solvers import broeg as broeg_solver
 from ..solvers import selfcal as selfcal_solver
 from ..solvers import zp as zp_solver
-from ..solvers.base import Bundle
+from ..solvers.base import APERTURE_SCATTER, Bundle
 from .base import Context, StepError
 from .photometry import ladder_px
 
@@ -120,6 +121,13 @@ def run(ctx: Context) -> dict:
     if cfg.flux_model not in ("aperture", "trail_psf"):
         raise StepError(f"[lightcurve] flux_model must be aperture|trail_psf,"
                         f" not {cfg.flux_model!r}")
+    if cfg.aperture_scatter not in APERTURE_SCATTER:
+        raise StepError(f"[lightcurve] aperture_scatter must be "
+                        f"{'|'.join(APERTURE_SCATTER)}, not "
+                        f"{cfg.aperture_scatter!r}")
+    if cfg.aperture_scatter == "local" and not cfg.aperture_window_min > 0:
+        raise StepError("[lightcurve] aperture_window_min must be > 0 for "
+                        "aperture_scatter = \"local\"")
     apc = None
     if cfg.flux_model == "trail_psf":
         with np.load(ctx.store.path("phot/sources.npz")) as npz:
@@ -235,20 +243,24 @@ def run(ctx: Context) -> dict:
             zp=zp_cube, zp_err=zp_err_cube, color_coeff=color_coeff,
             target_color=target_color, scint=scint, params=params,
             min_aperture_px=cfg.min_aperture_px, control=control,
-            forced_ap=forced_ap, **anchored,
+            forced_ap=forced_ap, aperture_scatter=cfg.aperture_scatter,
+            aperture_window_min=cfg.aperture_window_min, **anchored,
         )
         curve = _SOLVERS[method](bundle)
         clean = np.isfinite(curve.mag) & ~contaminated & valid
 
-        # empirical rescale of the photometric error (relative part only)
+        # the night's scatter (plain and robust) and the empirical rescale
+        # of the photometric error (relative part only), by the robust
+        # ratio of the observed to the predicted frame-to-frame noise: a
+        # few bad frames no longer inflate the errors of all the others.
         # NOTE: reads consecutive differences — signal far faster than the
         # cadence would leak in (detrend first if that ever bites)
+        seq = np.flatnonzero(clean)
+        seq = seq[np.argsort(jd[seq], kind="stable")]
         rescaled = False
-        pp = point_to_point_scatter(curve.mag[clean])
-        pred = (float(np.nanmedian(curve.err_pho[clean]))
-                if clean.any() else np.nan)
-        ratio = pp / pred if (np.isfinite(pp) and pred and np.isfinite(pred)) \
-            else np.nan
+        pp = point_to_point_scatter(curve.mag[seq])
+        pp_robust = robust_point_to_point_scatter(curve.mag[seq])
+        ratio = noise_ratio(curve.mag[seq], curve.err_pho[seq])
         if (cfg.rescale_errors and curve.rescalable
                 and np.isfinite(ratio) and ratio > 0):
             curve.err_pho = curve.err_pho * ratio
@@ -315,6 +327,8 @@ def run(ctx: Context) -> dict:
             lc["zp_catalog"] = curve.extras["zp_catalog"]
             lc["zp_check"] = curve.extras["zp_check"]
         scatter_mmag = round(pp * 1000.0, 2) if np.isfinite(pp) else None
+        scatter_robust_mmag = (round(pp_robust * 1000.0, 2)
+                               if np.isfinite(pp_robust) else None)
         lc.meta.update({
             "target": target_id, "slug": slug, "origin": origin,
             "observatory": manifest.get("observatory", ""),
@@ -322,7 +336,10 @@ def run(ctx: Context) -> dict:
             "catalog": catalog_name, "band": str(frames["band"][0]),
             "best_aperture": curve.best_ap,
             "n_comps": int(curve.extras.get("n_comps", n_comp)),
-            "scatter_mmag": scatter_mmag, "rescaled": rescaled,
+            "scatter_mmag": scatter_mmag,
+            "scatter_robust_mmag": scatter_robust_mmag,
+            "noise_ratio": (round(ratio, 3) if np.isfinite(ratio) else None),
+            "rescaled": rescaled,
             "beta": round(float(beta), 3), "sigma_red": float(sigma_red),
         })
         lc.meta["flux_model"] = cfg.flux_model
@@ -330,6 +347,13 @@ def run(ctx: Context) -> dict:
             lc.meta["n_mf_points"] = n_mf
         if forced_ap is not None:
             lc.meta["forced_aperture_arcsec"] = cfg.aperture_arcsec
+        else:
+            # the criterion that decided: "local" hands over to "p2p" on a
+            # curve too fast for its window (solvers.base.rank_apertures)
+            chosen = curve.extras.get("aperture_scatter", cfg.aperture_scatter)
+            lc.meta["aperture_scatter"] = chosen
+            if chosen == "local":
+                lc.meta["aperture_window_min"] = cfg.aperture_window_min
         if "zp_single" in curve.extras:
             lc.meta["zp_single"] = round(float(curve.extras["zp_single"]), 4)
             lc.meta["zp_single_err"] = round(
@@ -383,13 +407,23 @@ def run(ctx: Context) -> dict:
             write_npz(ctx.store.prepare(f"lightcurves/{stem}.npz"), lc, binned)
             metrics[f"{slug}_exports"] = stem
 
-        log.info("%s [%s]: %d points, scatter %.1f mmag, aperture %.1f px, "
-                 "beta %.2f%s", slug, curve.method, int(clean.sum()),
-                 (pp if np.isfinite(pp) else np.nan) * 1000.0,
-                 float(np.nanmedian(radii_px[curve.best_ap])), beta,
+        chosen_by = curve.extras.get("aperture_scatter", cfg.aperture_scatter)
+        if forced_ap is not None:
+            chosen_by = "forced"
+        elif chosen_by == "local":
+            chosen_by = f"local {cfg.aperture_window_min:g} min"
+        elif cfg.aperture_scatter == "local":
+            chosen_by = "p2p: too fast or too sparse for the local window"
+        log.info("%s [%s]: %d points, scatter %.1f mmag (robust %.1f), "
+                 "aperture %.1f px (%s), noise ratio %.2f%s, beta %.2f%s",
+                 slug, curve.method, int(clean.sum()), pp * 1000.0,
+                 pp_robust * 1000.0,
+                 float(np.nanmedian(radii_px[curve.best_ap])), chosen_by,
+                 ratio, " (errors rescaled)" if rescaled else "", beta,
                  (f", control rms {curve.control['rms'] * 1000:.1f} mmag"
                   if curve.control else ""))
         metrics[f"{slug}_scatter_mmag"] = scatter_mmag
+        metrics[f"{slug}_scatter_robust_mmag"] = scatter_robust_mmag
         for key, value in check.items():
             metrics[f"{slug}_{key}"] = value
         metrics[f"{slug}_n_points"] = int(clean.sum())

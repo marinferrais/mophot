@@ -111,6 +111,122 @@ def point_to_point_scatter(flux):
     return float(np.std(np.diff(f)) / np.sqrt(2))
 
 
+def robust_point_to_point_scatter(flux):
+    """:func:`point_to_point_scatter` with the biweight scale for the std:
+    the white noise of the bulk of the points, which a few bad frames or a
+    jump across a gap in the night do not inflate. NaN with fewer than 3
+    finite points.
+    """
+    from astropy.stats import biweight_scale
+
+    f = np.asarray(flux, dtype=float)
+    f = f[np.isfinite(f)]
+    if f.size < 3:
+        return float("nan")
+    return float(biweight_scale(np.diff(f)) / np.sqrt(2))
+
+
+def noise_ratio(mag, err):
+    """Observed over predicted frame-to-frame noise, robustly: the biweight
+    scale of the consecutive differences of ``mag``, each divided by its
+    predicted sigma ``hypot(err[i], err[i + 1])``. About 1 when ``err``
+    describes the white noise, otherwise the factor to rescale it by.
+    Points with a non-finite magnitude or a non-positive error are skipped;
+    NaN with fewer than 3 left.
+
+    Each difference is measured against its own prediction, so a night
+    whose errors change (airmass, thin cloud) is not set by its noisiest
+    part, and the biweight ignores the few bad frames and the jumps across
+    gaps that set a plain std (they stay outliers, for the flags and the
+    downstream clipping). Like any frame-to-frame measure it reads a signal
+    much faster than the cadence as noise.
+    """
+    from astropy.stats import biweight_scale
+
+    m = np.asarray(mag, dtype=float)
+    e = np.asarray(err, dtype=float)
+    use = np.isfinite(m) & np.isfinite(e) & (e > 0)
+    m, e = m[use], e[use]
+    if m.size < 3:
+        return float("nan")
+    return float(biweight_scale(np.diff(m) / np.hypot(e[:-1], e[1:])))
+
+
+def local_residuals(time, mag, window, deg=2, min_neighbours=5, clip=5.0):
+    """Leave-one-out residuals about a local trend: each point minus the
+    value at its time of a degree-``deg`` polynomial fitted to the *other*
+    points within ``window / 2`` of it (``time`` and ``window`` in the same
+    unit). NaN where fewer than ``min_neighbours`` points are that close.
+
+    Leaving the point out keeps the fit from absorbing its noise, so the
+    residuals carry the noise on every timescale shorter than the window;
+    a signal slower than the window (rotation) is followed by the trend.
+    With ``clip``, a second pass leaves out of the fits the points whose
+    first-pass residual is beyond ``clip`` robust sigma, so one bad frame
+    does not drag the trend of its neighbours (it keeps its own residual).
+    """
+    t = np.asarray(time, dtype=float)
+    x = np.asarray(mag, dtype=float)
+    order = np.argsort(t, kind="stable")
+    t, x = t[order], x[order]
+    half = window / 2.0
+    lo = np.searchsorted(t, t - half, side="left")
+    hi = np.searchsorted(t, t + half, side="right")
+    need = max(int(min_neighbours), deg + 2)
+
+    def one_pass(usable):
+        res = np.full(t.size, np.nan)
+        for i in range(t.size):
+            idx = np.r_[lo[i]:i, i + 1:hi[i]]
+            idx = idx[usable[idx]]
+            if idx.size < need:
+                continue
+            design = np.vander((t[idx] - t[i]) / half, deg + 1,
+                               increasing=True)
+            coef, *_ = np.linalg.lstsq(design, x[idx], rcond=None)
+            res[i] = x[i] - coef[0]
+        return res
+
+    usable = np.ones(t.size, dtype=bool)
+    res = one_pass(usable)
+    fin = np.isfinite(res)
+    if clip and fin.sum() > need:
+        from astropy.stats import biweight_location, biweight_scale
+
+        centre = biweight_location(res[fin])
+        scale = biweight_scale(res[fin])
+        if np.isfinite(scale) and scale > 0:
+            usable = ~(fin & (np.abs(res - centre) > clip * scale))
+            if not usable.all():
+                # a point left with too few neighbours keeps its first pass
+                second = one_pass(usable)
+                res = np.where(np.isfinite(second), second, res)
+    out = np.empty_like(res)
+    out[order] = res
+    return out
+
+
+def local_scatter(time, mag, window, deg=2, min_points=8):
+    """Robust scatter of a curve about its own local trend: the biweight
+    scale of :func:`local_residuals`. NaN with fewer than ``min_points``
+    residuals.
+
+    A score for ranking apertures of one curve, not a calibrated noise: a
+    leave-one-out residual also carries the trend's own error (a few tens of
+    per cent, the same for every aperture sampled at the same times). It sees
+    what consecutive differences miss, the noise slower than the cadence
+    (seeing-driven aperture losses, stars drifting through the aperture), and
+    ignores outliers and the jumps across gaps in the night.
+    """
+    from astropy.stats import biweight_scale
+
+    r = local_residuals(time, mag, window, deg=deg)
+    r = r[np.isfinite(r)]
+    if r.size < min_points:
+        return float("nan")
+    return float(biweight_scale(r))
+
+
 def red_noise_beta(time, flux, mask, bin_size, window):
     """Correlated-noise diagnostic (Pont, Zucker & Queloz 2006).
 

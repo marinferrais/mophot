@@ -160,6 +160,9 @@ class CalibrateConfig:
 @dataclass
 class LightcurveConfig:
     bin_size: float = 0.005
+    # scale err_pho by the robust observed/predicted frame-to-frame noise
+    # ratio (noise.noise_ratio); never for zeropoint, whose scatter holds
+    # the per-frame zero-point noise that err_abs already carries
     rescale_errors: bool = True
     red_noise: bool = True
     # "aperture" (the ladder, default) or "trail_psf": the matched-filter
@@ -169,6 +172,13 @@ class LightcurveConfig:
     # back to the aperture value (same system by construction).
     flux_model: str = "aperture"
     min_aperture_px: float = 0.0   # optimal-aperture floor (0 = off)
+    # how the reported aperture is chosen when not forced: "local" = the
+    # robust scatter about a local quadratic trend over aperture_window_min
+    # minutes (sees slow, seeing-driven errors; ignores outliers and the
+    # jumps across gaps), "p2p" = the std of consecutive differences (and
+    # Eloy's stddiff for broeg), the choice before this option existed
+    aperture_scatter: str = "local"
+    aperture_window_min: float = 45.0
     # > 0 -> force the reported aperture nearest this radius (arcsec) instead
     # of minimising scatter: comets report at a fixed physical aperture, and
     # scatter-minimisation would pick the highest-SNR (smallest) rung and drop
@@ -570,10 +580,12 @@ id = ""                    # default: OBJECT header
 
 [lightcurve]
 # bin_size = 0.005
-# rescale_errors = true
+# rescale_errors = true    # err_pho x robust observed/predicted noise (not zeropoint)
 # red_noise = true
 # flux_model = "aperture"   # or "trail_psf": matched-filter flux for trailed movers
 # min_aperture_px = 0.0     # optimal-aperture floor (0 = off)
+# aperture_scatter = "local"  # aperture choice: "local" (robust, about a local trend) | "p2p"
+# aperture_window_min = 45.0  # "local" trend window; shorter for periods under ~1.5 h
 # aperture_arcsec = 0.0     # > 0 -> force reported aperture at this radius (comet)
 # snr_min = 5.0             # LOW_SNR flag below this
 # max_zp_err = 0.05         # POOR_ZP flag above this (mag)
