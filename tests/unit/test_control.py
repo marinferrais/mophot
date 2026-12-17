@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from mophot.solvers.base import Bundle, control_on_zp
+from mophot.solvers.base import Bundle, control_on_zp, make_control
 from mophot.solvers.selfcal import solve as solve_selfcal
 from mophot.solvers.zp import solve_zeropoint
 
@@ -113,3 +113,16 @@ def test_selfcal_control_rms_not_inflated_by_the_aperture_correction():
     curve = solve_selfcal(b)
     assert curve.best_ap == 0
     assert curve.control["rms"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_control_robust_rms_is_not_set_by_one_bad_frame():
+    # 1998 WT24, TRAPPIST-North 2026-12-15: one frame of the control star
+    # 1.8 mag off made the plain rms 325 mmag where the robust one is 19 mmag
+    rng = np.random.default_rng(3)
+    mag = 16.25 + rng.normal(0.0, 0.020, 200)
+    mag[57] += 1.8
+    control = make_control(mag, np.ones(mag.size, bool),
+                           {"catalog_mag": float("nan")})
+    assert control["kind"] == "relative"
+    assert control["rms"] > 0.1
+    assert control["rms_robust"] == pytest.approx(0.020, rel=0.15)

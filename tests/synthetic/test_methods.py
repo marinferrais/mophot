@@ -100,6 +100,7 @@ def test_zeropoint_recovers_absolute_magnitudes(night, monkeypatch):
     assert lc.meta["control_kind"] == "catalog"
     assert abs(lc.meta["control_residual_mmag"]) < 30
     assert lc.meta["control_rms_mmag"] < 40
+    assert lc.meta["control_rms_robust_mmag"] < 40
 
 
 def test_control_star_measured_in_the_target_aperture(night, monkeypatch):
@@ -207,6 +208,7 @@ def test_broeg_control_star_and_flags(night):
                       format="ascii.ecsv")
     assert len(ctrl) >= 10
     assert ctrl.meta["rms"] < 0.04
+    assert ctrl.meta["rms_robust"] < 0.04
 
     manifest = json.loads((work / "manifest.json").read_text())
     assert "1997_NC1" in manifest["control"]

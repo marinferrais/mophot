@@ -3,7 +3,15 @@
 Notable changes, newest first; the [docs/](docs/) pages describe the
 pipeline as it is. Releases get a version heading when one is cut.
 
-## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network and apertures; selfcal_zp; aperture choice; robust error rescale; zp_ref
+## Unreleased — calibrate names a wrong WCS; scikit-image notices; selfcal network and apertures; selfcal_zp; aperture choice; robust error rescale; zp_ref; robust control rms
+
+- **The control star's rms has a robust twin.** The control rms is the
+  std of the star's magnitudes, so one bad frame can make a good night
+  look broken: on 1998 WT24 (TRAPPIST-North 2026-12-15, `selfcal_zp`) a
+  single frame 1.8 mag off made it 325 mmag. `control_rms_robust_mmag`
+  (lightcurve metadata and metrics; `rms_robust` in the control file) is
+  the biweight scale of the same magnitudes, 19 mmag there; the log line
+  and the report's control panel show both.
 
 - **New lightcurve column `zp_ref`: the zero point in the reference
   aperture.** `zp` is the zero point in the reported aperture, so a smaller

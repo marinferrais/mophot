@@ -83,7 +83,7 @@ class Curve:
     zp_used: np.ndarray           # (n_time,) the per-frame term applied
     zp_err_used: np.ndarray
     rescalable: bool = True       # empirical rescale applies (relative part)
-    control: dict | None = None   # {mag, ref, kind, rms, residual_median, ...}
+    control: dict | None = None   # {mag, ref, kind, rms, rms_robust, residual_median, ...}
     extras: dict = field(default_factory=dict)
 
 
@@ -208,7 +208,10 @@ def make_control(mag_series, valid, info, min_used=3):
     """Control-star QC record from its reduced magnitude series.
 
     With a catalog magnitude the residual reports accuracy; otherwise the
-    star's own median is the reference and the rms reports repeatability."""
+    star's own median is the reference and the rms reports repeatability.
+    ``rms`` is the plain std, which a single bad frame can set (1998 WT24,
+    TRAPPIST-North 2026-12-15: one frame 1.8 mag off made it 325 mmag);
+    ``rms_robust`` is the biweight scale, which it does not (19 mmag)."""
     if info is None:
         return None
     mag_series = np.asarray(mag_series, dtype=float)
@@ -223,6 +226,6 @@ def make_control(mag_series, valid, info, min_used=3):
     return {
         "mag": mag_series, "used": sel, "ref": float(ref), "kind": kind,
         "residual_median": float(np.median(m - ref)), "rms": float(np.std(m)),
-        "n_used": int(sel.sum()),
+        "rms_robust": float(biweight_scale(m)), "n_used": int(sel.sum()),
         "ra": info.get("ra", float("nan")), "dec": info.get("dec", float("nan")),
     }

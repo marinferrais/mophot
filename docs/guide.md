@@ -321,7 +321,10 @@ Each target also gets a **control star** — a comparison of similar
 brightness reduced exactly like the target (`lightcurves/<slug>.control.ecsv`):
 measured in the target's aperture and given that aperture's zero point.
 For catalog methods its residual vs the catalog magnitude reports accuracy;
-for relative methods its rms reports repeatability.
+for relative methods its rms reports repeatability. The rms comes twice: the
+std, and the biweight scale ("robust"), which a single bad frame does not
+set. When the two differ by much, look at the control curve before
+doubting the night.
 
 ## Multiple targets and bonus discovery
 
