@@ -134,7 +134,11 @@ adds the catalog level (`zp_single`, `zp_single_err`) and the check's
 star's curve sits next to it (`<slug>.control.ecsv`), measured in the
 target's aperture with that aperture's zero point: for catalog methods
 its residual against the catalog magnitude measures *accuracy*; for
-relative methods its rms measures *repeatability*.
+relative methods its rms measures *repeatability*. The lightcurve's
+metadata carries both (`control_residual_mmag`, `control_rms_mmag`, the
+std, and `control_rms_robust_mmag`, the biweight scale, which a single bad
+frame does not set), as does the control file's (`residual_median`,
+`rms`, `rms_robust`, in mag).
 
 **Deliverables** next to it, per configured target: `<stem>.rst`
 (`targetname epoch mag err_abs err_pho filter band texp observatory` — the

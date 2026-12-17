@@ -366,6 +366,8 @@ def run(ctx: Context) -> dict:
         lc.meta.update(check)
         if curve.control is not None:
             lc.meta["control_rms_mmag"] = round(curve.control["rms"] * 1000, 2)
+            lc.meta["control_rms_robust_mmag"] = round(
+                curve.control["rms_robust"] * 1000, 2)
             lc.meta["control_residual_mmag"] = round(
                 curve.control["residual_median"] * 1000, 2)
             lc.meta["control_kind"] = curve.control["kind"]
@@ -384,7 +386,9 @@ def run(ctx: Context) -> dict:
                 "target": slug, "kind": curve.control["kind"],
                 "reference_mag": curve.control["ref"],
                 "residual_median": curve.control["residual_median"],
-                "rms": curve.control["rms"], "n_used": curve.control["n_used"],
+                "rms": curve.control["rms"],
+                "rms_robust": curve.control["rms_robust"],
+                "n_used": curve.control["n_used"],
                 "ra": curve.control["ra"], "dec": curve.control["dec"],
             })
         else:
@@ -424,7 +428,8 @@ def run(ctx: Context) -> dict:
                  pp_robust * 1000.0,
                  float(np.nanmedian(radii_px[curve.best_ap])), chosen_by,
                  ratio, " (errors rescaled)" if rescaled else "", beta,
-                 (f", control rms {curve.control['rms'] * 1000:.1f} mmag"
+                 (f", control rms {curve.control['rms'] * 1000:.1f} mmag "
+                  f"(robust {curve.control['rms_robust'] * 1000:.1f})"
                   if curve.control else ""))
         metrics[f"{slug}_scatter_mmag"] = scatter_mmag
         metrics[f"{slug}_scatter_robust_mmag"] = scatter_robust_mmag
@@ -434,6 +439,8 @@ def run(ctx: Context) -> dict:
         if curve.control is not None:
             metrics[f"{slug}_control_rms_mmag"] = round(
                 curve.control["rms"] * 1000, 2)
+            metrics[f"{slug}_control_rms_robust_mmag"] = round(
+                curve.control["rms_robust"] * 1000, 2)
 
     return metrics
 

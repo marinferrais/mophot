@@ -124,10 +124,12 @@ def _control_panel(ax, control, t0):
     ax.invert_yaxis()
     ax.set_xlabel(f"JD - {t0:.0f}")
     ax.set_ylabel("control mag")
+    robust = control.meta.get("rms_robust")       # absent before it existed
     ax.set_title(
         f"control star ({control.meta.get('kind', '?')}): "
-        f"rms {control.meta.get('rms', float('nan')) * 1000:.1f} mmag, "
-        f"residual {control.meta.get('residual_median', float('nan')) * 1000:.1f}",
+        f"rms {control.meta.get('rms', float('nan')) * 1000:.1f} mmag"
+        + (f" (robust {robust * 1000:.1f})" if robust is not None else "")
+        + f", residual {control.meta.get('residual_median', float('nan')) * 1000:.1f}",
         fontsize=10)
 
 
