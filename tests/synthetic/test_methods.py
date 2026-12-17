@@ -90,6 +90,12 @@ def test_zeropoint_recovers_absolute_magnitudes(night, monkeypatch):
     zp_err = np.asarray(lc["zp_err"], dtype=float)[good]
     assert np.isfinite(zp_err).all()
     assert np.nanmedian(zp_err) < 0.05
+    # zp_ref: the same frames' zero point in the reference aperture, as the
+    # calibrate step tabulates it, whatever aperture is reported
+    zps = Table.read(work / "calib/zeropoints.ecsv", format="ascii.ecsv")
+    assert np.asarray(lc["zp_ref"], dtype=float) == pytest.approx(
+        np.asarray(zps["zp"], dtype=float), nan_ok=True)
+    assert isinstance(lc.meta["ref_aperture"], int)
     # the catalog control star closes the loop on the catalog system
     assert lc.meta["control_kind"] == "catalog"
     assert abs(lc.meta["control_residual_mmag"]) < 30
